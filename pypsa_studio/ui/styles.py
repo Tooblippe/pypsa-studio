@@ -437,6 +437,57 @@ def demo_styles() -> rx.Component:
           .canvas-region[data-summary="true"] .canvas-region-label-input {
             height: auto;
           }
+          .canvas-drawing-layer {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+          }
+          .canvas-drawing {
+            position: absolute;
+            box-sizing: border-box;
+            pointer-events: auto;
+            cursor: move;
+            user-select: none;
+          }
+          .canvas-drawing[data-kind="text"] {
+            padding: 4px 6px;
+            font-size: 16px;
+            line-height: 1.35;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+          }
+          .canvas-drawing[data-kind="rectangle"] {
+            border: 2px solid;
+          }
+          .canvas-drawing[data-kind="arrow"] {
+            overflow: visible;
+          }
+          .canvas-drawing[data-selected="true"] {
+            outline: 2px dashed var(--accent-9);
+            outline-offset: 3px;
+          }
+          .canvas-drawing-resize-handle {
+            position: absolute;
+            right: -7px;
+            bottom: -7px;
+            width: 14px;
+            height: 14px;
+            padding: 0;
+            border: 2px solid white;
+            border-radius: 50%;
+            background: var(--accent-9);
+            cursor: nwse-resize;
+          }
+          .canvas-arrow-endpoint-handle {
+            fill: var(--accent-9);
+            stroke: white;
+            stroke-width: 2;
+            cursor: move;
+            pointer-events: all;
+          }
+          .react-flow-shell[data-drawing-armed="true"] .react-flow__pane {
+            cursor: crosshair;
+          }
           .react-flow-shell[data-branch-armed="true"] .react-flow__edge,
           .react-flow-shell[data-branch-armed="true"] .react-flow__edge-path,
           .react-flow-shell[data-branch-armed="true"] .react-flow__edge-interaction,
@@ -458,6 +509,40 @@ def demo_styles() -> rx.Component:
             color: var(--gray-10);
             font-size: 11px;
             line-height: 14px;
+          }
+          .canvas-drawing-editor {
+            display: grid;
+            gap: 8px;
+            min-width: 210px;
+            padding: 4px;
+          }
+          .canvas-drawing-editor label {
+            display: grid;
+            gap: 3px;
+            color: var(--gray-11);
+            font-size: 11px;
+          }
+          .canvas-drawing-editor textarea,
+          .canvas-drawing-editor select,
+          .canvas-drawing-editor input[type="number"],
+          .canvas-drawing-editor input[type="color"] {
+            width: 100%;
+            min-height: 30px;
+            box-sizing: border-box;
+            border: 1px solid var(--gray-7);
+            border-radius: 4px;
+            background: var(--color-panel-solid);
+            color: var(--gray-12);
+          }
+          .canvas-drawing-editor textarea {
+            min-height: 64px;
+            padding: 6px;
+            resize: vertical;
+          }
+          .canvas-drawing-editor-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 4px;
           }
           .canvas-context-menu-item {
             display: block;

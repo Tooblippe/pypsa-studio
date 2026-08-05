@@ -3,7 +3,7 @@
 import reflex as rx
 
 from pypsa_studio.components import react_flow_canvas
-from pypsa_studio.state import State
+from pypsa_studio.state import CANVAS_FONT_OPTIONS, State
 from pypsa_studio.types import ComponentRow, DiagramAttr
 from pypsa_studio.ui.scripts import (
     canvas_shortcuts_script,
@@ -200,6 +200,100 @@ def branch_palette_section() -> rx.Component:
     )
 
 
+def drawing_palette_item(kind: str, icon: str, label: str) -> rx.Component:
+    """Render one click-to-place drawing tool."""
+    return rx.tooltip(
+        rx.box(
+            rx.icon(icon, size=17),
+            aria_label=label,
+            title=label,
+            on_click=lambda: State.arm_drawing_tool(kind),
+            width="32px",
+            height="32px",
+            cursor="pointer",
+            display="flex",
+            align_items="center",
+            justify_content="center",
+            class_name="sidebar-icon palette-tool-button",
+            custom_attrs={
+                "data-active": rx.cond(
+                    State.armed_drawing_tool == kind, "true", "false"
+                )
+            },
+        ),
+        content=label,
+    )
+
+
+def drawing_palette_section() -> rx.Component:
+    """Render text, rectangle, and arrow drawing tools."""
+    return rx.vstack(
+        rx.text("Drawing", size="1", weight="medium", color_scheme="gray"),
+        rx.grid(
+            drawing_palette_item("text", "type", "Text"),
+            drawing_palette_item("rectangle", "square", "Rectangle"),
+            drawing_palette_item("arrow", "arrow-right", "Arrow"),
+            gap="4px",
+            grid_template_columns="repeat(2, 32px)",
+            justify_content="center",
+            padding="4px",
+            border="1px solid var(--gray-6)",
+            border_radius="6px",
+        ),
+        spacing="1",
+        align="center",
+        width="88px",
+    )
+
+
+def canvas_settings_section() -> rx.Component:
+    """Render canvas background controls."""
+    return rx.vstack(
+        rx.text("Canvas", size="1", weight="medium", color_scheme="gray"),
+        rx.checkbox(
+            "Show crosses",
+            checked=State.show_canvas_pattern,
+            on_change=State.set_show_canvas_pattern,
+            size="1",
+        ),
+        rx.input(
+            type="color",
+            value=State.canvas_color,
+            on_change=State.set_canvas_color,
+            aria_label="Canvas colour",
+            title="Canvas colour",
+            width="56px",
+            height="28px",
+            padding="2px",
+        ),
+        rx.button(
+            "Transparent",
+            on_click=State.make_canvas_transparent,
+            size="1",
+            variant="soft",
+        ),
+        rx.select.root(
+            rx.select.trigger(
+                aria_label="Canvas font",
+                title="Canvas font",
+                width="84px",
+            ),
+            rx.select.content(
+                *(
+                    rx.select.item(label, value=font_stack)
+                    for label, font_stack in CANVAS_FONT_OPTIONS
+                )
+            ),
+            value=State.canvas_font,
+            on_change=State.set_canvas_font,
+            size="1",
+        ),
+        spacing="1",
+        align="center",
+        width="88px",
+    )
+
+
 def palette_sidebar() -> rx.Component:
     """Render the left component palette for the builder."""
     return rx.vstack(
@@ -209,16 +303,18 @@ def palette_sidebar() -> rx.Component:
         bus_palette_section(),
         branch_palette_section(),
         palette_section("Other", State.palette["other"], columns="2", inert=True),
+        drawing_palette_section(),
         palette_section(
             "Types", State.palette["standard_types"], columns="2", inert=True
         ),
+        canvas_settings_section(),
         spacing="2",
         align="stretch",
         width="96px",
         min_width="96px",
         height="100%",
         min_height="0",
-        # overflow_y="auto",
+        overflow_y="auto",
         padding="4px",
         border_right="1px solid var(--gray-5)",
         class_name="palette-sidebar",
@@ -312,15 +408,61 @@ def reference_attr_input(attr: rx.Var[DiagramAttr]) -> rx.Component:
     )
 
 
+def bus_name_attr_input() -> rx.Component:
+    """Render a draft input that renames a bus only when confirmed."""
+    return rx.hstack(
+        rx.input(
+            value=State.selected_bus_name_draft,
+            on_change=State.set_selected_bus_name_draft,
+            width="100%",
+        ),
+        rx.button(
+            rx.icon("pencil", size=14),
+            "Rename",
+            aria_label="Rename bus",
+            title="Rename bus and update component references",
+            on_click=State.rename_selected_bus,
+            variant="soft",
+            size="2",
+        ),
+        spacing="2",
+        align="center",
+        width="100%",
+    )
+
+
 def editor_attr(attr: rx.Var[DiagramAttr]) -> rx.Component:
     """Render the editor control for one selected component attribute."""
     return rx.vstack(
         rx.hstack(
-            rx.text(
-                attr["name"],
-                size="2",
-                weight="medium",
-                color=rx.cond(attr["is_time_series"], "orange", "inherit"),
+            rx.hstack(
+                rx.text(
+                    attr["name"],
+                    size="2",
+                    weight="medium",
+                    color=rx.cond(attr["is_time_series"], "orange", "inherit"),
+                ),
+                rx.cond(
+                    State.selected_component_is_branch & (attr["name"] == "name"),
+                    rx.hstack(
+                        rx.checkbox(
+                            "Show label",
+                            checked=State.selected_branch_label_visible,
+                            on_change=State.set_selected_branch_label_visible,
+                            size="1",
+                        ),
+                        rx.checkbox(
+                            "Show arrow",
+                            checked=State.selected_branch_arrow_visible,
+                            on_change=State.set_selected_branch_arrow_visible,
+                            size="1",
+                        ),
+                        spacing="2",
+                    ),
+                    rx.fragment(),
+                ),
+                spacing="2",
+                align="center",
             ),
             rx.badge(attr["type"], size="1", variant="soft"),
             rx.cond(
@@ -375,17 +517,22 @@ def editor_attr(attr: rx.Var[DiagramAttr]) -> rx.Component:
                     rx.cond(
                         attr["input_type"] == "select",
                         standard_type_attr_select(attr),
-                        rx.input(
-                            value=attr["value"].to(str),
-                            type=rx.cond(
-                                attr["input_type"] == "number",
-                                "number",
-                                "text",
+                        rx.cond(
+                            (State.selected_component_name == "Bus")
+                            & (attr["name"] == "name"),
+                            bus_name_attr_input(),
+                            rx.input(
+                                value=attr["value"].to(str),
+                                type=rx.cond(
+                                    attr["input_type"] == "number",
+                                    "number",
+                                    "text",
+                                ),
+                                on_change=lambda value: State.update_selected_attr(
+                                    attr["name"], value
+                                ),
+                                width="100%",
                             ),
-                            on_change=lambda value: State.update_selected_attr(
-                                attr["name"], value
-                            ),
-                            width="100%",
                         ),
                     ),
                 ),
@@ -598,11 +745,17 @@ def builder_tab() -> rx.Component:
                         nodes=State.diagram_nodes,
                         edges=State.diagram_edges,
                         regions=State.canvas_regions,
+                        drawings=State.canvas_drawings,
                         route_version=State.route_version,
                         fit_view_version=State.fit_view_version,
                         selected_node_id=State.selected_node_id,
                         armed_component=State.armed_component,
                         armed_branch_component=State.armed_branch_component,
+                        armed_drawing_tool=State.armed_drawing_tool,
+                        show_canvas_pattern=State.show_canvas_pattern,
+                        canvas_color=State.canvas_color,
+                        canvas_transparent=State.canvas_transparent,
+                        canvas_font=State.canvas_font,
                         branch_bus0_node_id=State.branch_bus0_node_id,
                         rectangle_selection_armed=State.rectangle_selection_armed,
                         on_node_drop=State.add_diagram_node,
@@ -621,6 +774,9 @@ def builder_tab() -> rx.Component:
                     min_height="0",
                     height="100%",
                     width="100%",
+                    background=rx.cond(
+                        State.canvas_transparent, "#ffffff", State.canvas_color
+                    ),
                     class_name="canvas-panel",
                 ),
                 flex="1",

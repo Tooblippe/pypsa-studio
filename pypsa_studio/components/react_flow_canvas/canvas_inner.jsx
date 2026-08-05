@@ -86,11 +86,17 @@ function CanvasInner({
   nodes = [],
   edges = [],
   regions = [],
+  drawings = [],
   routeVersion = 0,
   fitViewVersion = 0,
   selectedNodeId = "",
   armedComponent = "",
   armedBranchComponent = "",
+  armedDrawingTool = "",
+  showCanvasPattern = true,
+  canvasColor = "#f8fafc",
+  canvasTransparent = false,
+  canvasFont = "'Roboto Condensed', 'Arial Narrow', sans-serif",
   branchBus0NodeId = "",
   rectangleSelectionArmed = false,
   onNodeDrop,
@@ -122,8 +128,49 @@ function CanvasInner({
   const [regionResize, setRegionResize] = useStateReactFlowCanvas(null);
   const [editingRegionId, setEditingRegionId] = useStateReactFlowCanvas("");
   const [editingRegionName, setEditingRegionName] = useStateReactFlowCanvas("");
+  const [selectedDrawingId, setSelectedDrawingId] = useStateReactFlowCanvas("");
+  const [drawingDrag, setDrawingDrag] = useStateReactFlowCanvas(null);
   const [viewportRevision, setViewportRevision] = useStateReactFlowCanvas(0);
   const reactFlow = useReactFlow();
+
+  const renderedDrawings = useMemoReactFlowCanvas(
+    () =>
+      (drawings || []).map((drawing) => {
+        if (drawingDrag?.drawingId !== drawing.id) return drawing;
+        const delta = drawingDrag.delta || { x: 0, y: 0 };
+        const original = drawingDrag.original;
+        if (drawingDrag.mode === "resize") {
+          return {
+            ...drawing,
+            width: Math.max(24, Number(original.width || 0) + delta.x),
+            height: Math.max(20, Number(original.height || 0) + delta.y),
+          };
+        }
+        if (drawingDrag.mode === "endpoint") {
+          const endpoint = drawingDrag.endpoint;
+          return {
+            ...drawing,
+            [`x${endpoint}`]: Number(original[`x${endpoint}`] || 0) + delta.x,
+            [`y${endpoint}`]: Number(original[`y${endpoint}`] || 0) + delta.y,
+          };
+        }
+        const preview = {
+          ...drawing,
+          x: Number(original.x || 0) + delta.x,
+          y: Number(original.y || 0) + delta.y,
+        };
+        if (drawing.kind === "arrow") {
+          ["x1", "x2"].forEach((key) => {
+            preview[key] = Number(original[key] || 0) + delta.x;
+          });
+          ["y1", "y2"].forEach((key) => {
+            preview[key] = Number(original[key] || 0) + delta.y;
+          });
+        }
+        return preview;
+      }),
+    [drawingDrag, drawings],
+  );
 
   const isConnectionDrag = Boolean(
     isAttachableComponent(dragComponent) && !armedBranchComponent,
@@ -174,7 +221,9 @@ function CanvasInner({
         const label = displayNameForNode(node);
         const connectionHandles = node.component === "buses" ? edgeRouting.handlesByBusId[node.id] || [] : [];
         const visualMeta = visualMetaForNode(node, connectionHandles);
-        const busSymbolLength = node.component === "buses" ? busSymbolLengthForHandles(connectionHandles) : meta.height;
+        const busSymbolLength = node.component === "buses"
+          ? busSymbolLengthForHandles(connectionHandles, node?.layout?.bus_symbol_length)
+          : meta.height;
         return {
           id: node.id,
           type: "schematic",
@@ -202,6 +251,7 @@ function CanvasInner({
             branchBus0NodeId,
             symbolHeight: meta.height,
             busSymbolLength,
+            busSymbolMinLength: busMinimumLengthForHandles(connectionHandles),
             connectionHandles,
             voltageColor: voltageNodeColors[node.id] || "",
             iconSrc: node.icon_src,
@@ -289,6 +339,7 @@ function CanvasInner({
             edgeOffset: edge.edge_offset || { x: 0, y: 0 },
             iconSrc: edge.icon_src || "",
             iconSvg: edge.icon_svg || "",
+            showBranchTargetArrow: edge.show_arrow !== false,
             voltageColor,
             onEdgeOffsetChange: onEdgeOffsetUpdate,
           },
@@ -436,6 +487,62 @@ function CanvasInner({
     [armedRegionDrag, armedRegionResize, regions, reactFlow, regionDrag, regionResize, viewportRevision],
   );
 
+  const screenDrawings = useMemoReactFlowCanvas(
+    () =>
+      renderedDrawings.map((drawing) => {
+        if (drawing.kind !== "arrow") {
+          return {
+            ...drawing,
+            rect: localRectFromFlowBounds(
+              drawing,
+              reactFlow,
+              flowWrapperRef.current,
+            ),
+          };
+        }
+        const defaultY = Number(drawing.y || 0) + Number(drawing.height || 0) / 2;
+        const start = localRectFromFlowBounds(
+          {
+            x: Number(drawing.x1 ?? drawing.x ?? 0),
+            y: Number(drawing.y1 ?? defaultY),
+            width: 0,
+            height: 0,
+          },
+          reactFlow,
+          flowWrapperRef.current,
+        );
+        const end = localRectFromFlowBounds(
+          {
+            x: Number(drawing.x2 ?? Number(drawing.x || 0) + Number(drawing.width || 0)),
+            y: Number(drawing.y2 ?? defaultY),
+            width: 0,
+            height: 0,
+          },
+          reactFlow,
+          flowWrapperRef.current,
+        );
+        const padding = 12;
+        const left = Math.min(start.x, end.x) - padding;
+        const top = Math.min(start.y, end.y) - padding;
+        return {
+          ...drawing,
+          rect: {
+            x: left,
+            y: top,
+            width: Math.abs(end.x - start.x) + padding * 2,
+            height: Math.abs(end.y - start.y) + padding * 2,
+          },
+          screenPoints: {
+            x1: start.x - left,
+            y1: start.y - top,
+            x2: end.x - left,
+            y2: end.y - top,
+          },
+        };
+      }),
+    [reactFlow, renderedDrawings, viewportRevision],
+  );
+
   useEffectReactFlowCanvas(() => {
     const wrapper = flowWrapperRef.current;
     if (!wrapper) return undefined;
@@ -452,7 +559,7 @@ function CanvasInner({
       observer.disconnect();
       window.removeEventListener("resize", bumpViewportRevision);
     };
-  }, [flowNodes.length, regions]);
+  }, [drawings.length, flowNodes.length, regions]);
 
   const contextMenuPositionFromEvent = useCallbackReactFlowCanvas((event) => {
     const bounds = flowWrapperRef.current?.getBoundingClientRect();
@@ -1032,6 +1139,138 @@ function CanvasInner({
     ],
   );
 
+  const handleDrawingMouseDown = useCallbackReactFlowCanvas(
+    (event, drawing) => {
+      if (event.button !== 0 || rectangleSelectionArmed) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu();
+      setSelectedDrawingId(drawing.id);
+      const defaultY = Number(drawing.y || 0) + Number(drawing.height || 0) / 2;
+      setDrawingDrag({
+        drawingId: drawing.id,
+        mode: "move",
+        start: flowPositionFromEvent(event),
+        original: {
+          ...drawing,
+          x1: Number(drawing.x1 ?? drawing.x ?? 0),
+          y1: Number(drawing.y1 ?? defaultY),
+          x2: Number(drawing.x2 ?? Number(drawing.x || 0) + Number(drawing.width || 0)),
+          y2: Number(drawing.y2 ?? defaultY),
+        },
+        delta: { x: 0, y: 0 },
+      });
+    },
+    [closeContextMenu, flowPositionFromEvent, rectangleSelectionArmed],
+  );
+
+  const handleDrawingResizeMouseDown = useCallbackReactFlowCanvas(
+    (event, drawing) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu();
+      setSelectedDrawingId(drawing.id);
+      setDrawingDrag({
+        drawingId: drawing.id,
+        mode: "resize",
+        start: flowPositionFromEvent(event),
+        original: { ...drawing },
+        delta: { x: 0, y: 0 },
+      });
+    },
+    [closeContextMenu, flowPositionFromEvent],
+  );
+
+  const handleArrowEndpointMouseDown = useCallbackReactFlowCanvas(
+    (event, drawing, endpoint) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu();
+      setSelectedDrawingId(drawing.id);
+      setDrawingDrag({
+        drawingId: drawing.id,
+        mode: "endpoint",
+        endpoint,
+        start: flowPositionFromEvent(event),
+        original: { ...drawing },
+        delta: { x: 0, y: 0 },
+      });
+    },
+    [closeContextMenu, flowPositionFromEvent],
+  );
+
+  const handleDrawingDragMove = useCallbackReactFlowCanvas(
+    (event) => {
+      if (!drawingDrag) return;
+      const point = flowPositionFromEvent(event);
+      setDrawingDrag((current) =>
+        current
+          ? {
+              ...current,
+              delta: {
+                x: point.x - current.start.x,
+                y: point.y - current.start.y,
+              },
+            }
+          : current,
+      );
+    },
+    [drawingDrag, flowPositionFromEvent],
+  );
+
+  const completeDrawingDrag = useCallbackReactFlowCanvas(
+    (event) => {
+      if (!drawingDrag) return;
+      const point = flowPositionFromEvent(event);
+      const delta = {
+        x: point.x - drawingDrag.start.x,
+        y: point.y - drawingDrag.start.y,
+      };
+      if (drawingDrag.mode === "resize") {
+        onCanvasContextMenuAction?.({
+          action_id: "update_drawing",
+          target_kind: "drawing",
+          drawing_id: drawingDrag.drawingId,
+          drawing_updates: {
+            width: Math.max(24, Number(drawingDrag.original.width || 0) + delta.x),
+            height: Math.max(20, Number(drawingDrag.original.height || 0) + delta.y),
+          },
+        });
+      } else if (drawingDrag.mode === "endpoint") {
+        const endpoint = drawingDrag.endpoint;
+        onCanvasContextMenuAction?.({
+          action_id: "update_drawing",
+          target_kind: "drawing",
+          drawing_id: drawingDrag.drawingId,
+          drawing_updates: {
+            [`x${endpoint}`]: Number(drawingDrag.original[`x${endpoint}`] || 0) + delta.x,
+            [`y${endpoint}`]: Number(drawingDrag.original[`y${endpoint}`] || 0) + delta.y,
+          },
+        });
+      } else {
+        onCanvasContextMenuAction?.({
+          action_id: "move_drawing",
+          target_kind: "drawing",
+          drawing_id: drawingDrag.drawingId,
+          x: Number(drawingDrag.original.x || 0) + delta.x,
+          y: Number(drawingDrag.original.y || 0) + delta.y,
+        });
+      }
+      setDrawingDrag(null);
+    },
+    [drawingDrag, flowPositionFromEvent, onCanvasContextMenuAction],
+  );
+
+  useEffectReactFlowCanvas(() => {
+    if (!drawingDrag) return undefined;
+    window.addEventListener("mousemove", handleDrawingDragMove);
+    window.addEventListener("mouseup", completeDrawingDrag);
+    return () => {
+      window.removeEventListener("mousemove", handleDrawingDragMove);
+      window.removeEventListener("mouseup", completeDrawingDrag);
+    };
+  }, [completeDrawingDrag, drawingDrag, handleDrawingDragMove]);
+
   const handlePaneClick = useCallbackReactFlowCanvas(
     (event) => {
       if (suppressNextPaneClickRef.current) {
@@ -1041,6 +1280,18 @@ function CanvasInner({
       setArmedRegionDrag(null);
       closeContextMenu();
       if (rectangleSelectionArmed) return;
+      setSelectedDrawingId("");
+      if (armedDrawingTool) {
+        const position = flowPositionFromEvent(event);
+        onCanvasContextMenuAction?.({
+          action_id: "add_drawing",
+          target_kind: "drawing",
+          drawing_kind: armedDrawingTool,
+          x: position.x,
+          y: position.y,
+        });
+        return;
+      }
       if (!armedComponent || armedBranchComponent) return;
       const meta = symbolMetaForComponent(armedComponent);
       const position = flowPositionFromEvent(event);
@@ -1054,8 +1305,10 @@ function CanvasInner({
     [
       armedBranchComponent,
       armedComponent,
+      armedDrawingTool,
       closeContextMenu,
       flowPositionFromEvent,
+      onCanvasContextMenuAction,
       onNodeDrop,
       rectangleSelectionArmed,
     ],
@@ -1141,6 +1394,10 @@ function CanvasInner({
         targetId: node.id,
         nodeId: node.id,
         component: node?.data?.component || "",
+        busSymbolLength: Number(node?.data?.busSymbolLength || BUS_MIN_HEIGHT_PX),
+        busSymbolMinLength: Number(
+          node?.data?.busSymbolMinLength || BUS_MIN_RESIZED_LENGTH_PX,
+        ),
         isLocked: Boolean(node?.data?.layoutLocked),
         x: position.x,
         y: position.y,
@@ -1190,6 +1447,25 @@ function CanvasInner({
           height: Number(region.height || 0),
         },
         isSummary: Boolean(region.summary),
+        x: position.x,
+        y: position.y,
+      });
+    },
+    [contextMenuPositionFromEvent],
+  );
+
+  const handleDrawingContextMenu = useCallbackReactFlowCanvas(
+    (event, drawing) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!drawing?.id) return;
+      const position = contextMenuPositionFromEvent(event);
+      setSelectedDrawingId(drawing.id);
+      setContextMenu({
+        targetKind: "drawing",
+        targetId: drawing.id,
+        drawingId: drawing.id,
+        drawing,
         x: position.x,
         y: position.y,
       });
@@ -1253,7 +1529,23 @@ function CanvasInner({
         region_bounds: menuContext.regionBounds || {},
         node_updates: menuContext.nodeUpdates || [],
         lock_node_ids: menuContext.lockNodeIds || [],
+        drawing_id: menuContext.drawingId || "",
+        drawing_updates: menuContext.drawing || {},
+        bus_symbol_length: menuContext.busSymbolLength || 0,
+        bus_symbol_min_length: menuContext.busSymbolMinLength || 0,
+        bus_length_delta: menuContext.busLengthDelta || 0,
       });
+      if (actionId === "resize_bus") {
+        setContextMenu({
+          ...menuContext,
+          busSymbolLength: Math.max(
+            Number(menuContext.busSymbolMinLength || BUS_MIN_RESIZED_LENGTH_PX),
+            Number(menuContext.busSymbolLength || BUS_MIN_HEIGHT_PX) +
+              Number(menuContext.busLengthDelta || 0),
+          ),
+        });
+        return;
+      }
       closeContextMenu();
     },
     [closeContextMenu, onCanvasContextMenuAction, reactFlow],
@@ -1385,12 +1677,17 @@ function CanvasInner({
     <div
       className="react-flow-shell"
       data-armed-component={armedComponent && !armedBranchComponent ? "true" : "false"}
+      data-drawing-armed={armedDrawingTool ? "true" : "false"}
       data-branch-armed={armedBranchComponent ? "true" : "false"}
       data-rectangle-selection-armed={rectangleSelectionArmed ? "true" : "false"}
       data-region-drag-armed={armedRegionDrag ? "true" : "false"}
       data-region-dragging={regionDrag ? "true" : "false"}
       data-region-resize-armed={armedRegionResize ? "true" : "false"}
       data-region-resizing={regionResize ? "true" : "false"}
+      style={{
+        background: canvasTransparent ? "transparent" : canvasColor,
+        fontFamily: canvasFont,
+      }}
       ref={flowWrapperRef}
       onDrop={onDrop}
       onDragOver={onDragOver}
@@ -1414,14 +1711,22 @@ function CanvasInner({
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
         onPaneClick={handlePaneClick}
-        nodesDraggable={!rectangleSelectionArmed && !regionDrag && !regionResize}
-        panOnDrag={!rectangleSelectionArmed && !regionDrag && !regionResize}
-        elementsSelectable={!rectangleSelectionArmed && !regionDrag && !regionResize}
+        nodesDraggable={!rectangleSelectionArmed && !regionDrag && !regionResize && !drawingDrag}
+        panOnDrag={!rectangleSelectionArmed && !regionDrag && !regionResize && !drawingDrag}
+        elementsSelectable={!rectangleSelectionArmed && !regionDrag && !regionResize && !drawingDrag}
         minZoom={0.1}
       >
-        <Background />
+        {showCanvasPattern ? <Background /> : null}
         <Controls />
       </ReactFlow>
+      <DrawingLayer
+        drawings={screenDrawings}
+        selectedDrawingId={selectedDrawingId}
+        onMouseDown={handleDrawingMouseDown}
+        onResizeMouseDown={handleDrawingResizeMouseDown}
+        onEndpointMouseDown={handleArrowEndpointMouseDown}
+        onContextMenu={handleDrawingContextMenu}
+      />
       {renderedRegions.length ? (
         <div className="canvas-region-layer" aria-hidden="false">
           {renderedRegions.map((region) => (

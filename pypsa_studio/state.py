@@ -71,6 +71,7 @@ from pypsa_studio.routers import (
 )
 from pypsa_studio.types import (
     AttrRow,
+    CanvasDrawing,
     CanvasRegion,
     CanvasSnapshot,
     CarrierVisibilityRow,
@@ -98,9 +99,21 @@ from pypsa_studio.types import (
     StandardTypeRow,
 )
 
+CANVAS_FONT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("Roboto Condensed", "'Roboto Condensed', 'Arial Narrow', sans-serif"),
+    ("Bahnschrift", "Bahnschrift, sans-serif"),
+    ("Arial Narrow", "'Arial Narrow', Arial, sans-serif"),
+    ("Century Gothic", "'Century Gothic', sans-serif"),
+    ("Ubuntu Mono", "'Ubuntu Mono', Consolas, monospace"),
+)
+
 BUS_COMPONENT_HORIZONTAL_OFFSET = 75.0
 BUS_COMPONENT_DROP_OFFSET = 60.0
 DEFAULT_CANVAS_REGION_COLOR = "#2563eb"
+DEFAULT_DRAWING_COLOR = "#2563eb"
+DRAWING_KINDS = {"text", "rectangle", "arrow"}
+DRAWING_ARROW_TYPES = {"none", "start", "end", "both"}
+DRAWING_LINE_STYLES = {"solid", "dashed", "dotted"}
 CANVAS_REGION_COLORS = {
     "#2563eb",
     "#16a34a",
@@ -122,6 +135,7 @@ CANVAS_REGION_NODE_SIZES = {
     "stores": (50.0, 72.0),
     "store": (50.0, 72.0),
 }
+CANVAS_BUS_MIN_LENGTH = 24.0
 FILE_PICKER_MAX_ENTRIES = 500
 FILE_PICKER_SAVE_FORMATS = {"csv", "netcdf", "hdf5"}
 FILE_PICKER_SUPPORTED_SUFFIXES = {".nc", ".h5", ".hdf5"}
@@ -1333,6 +1347,10 @@ def load_layout_positions(
             layout_entry["locked"] = True
         if entry.get("visible") is False:
             layout_entry["visible"] = False
+        if entry.get("show_label") is False:
+            layout_entry["show_label"] = False
+        if entry.get("show_arrow") is False:
+            layout_entry["show_arrow"] = False
         positions[(component_name, pypsa_name)] = layout_entry
     return positions
 
@@ -1383,6 +1401,71 @@ def load_layout_regions(network_path: Path) -> list[CanvasRegion]:
             }
         )
     return regions
+
+
+def normalize_drawing_color(value: object) -> str:
+    """Return a six-digit drawing color or the default blue."""
+    color = str(value or "").strip().lower()
+    return color if re.fullmatch(r"#[0-9a-f]{6}", color) else DEFAULT_DRAWING_COLOR
+
+
+def load_layout_drawings(network_path: Path) -> list[CanvasDrawing]:
+    """Load saved text, rectangle, and arrow drawings from the layout sidecar."""
+    layout_path = layout_sidecar_path(network_path)
+    if not layout_path.exists():
+        return []
+    try:
+        payload = json.loads(layout_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    drawings: list[CanvasDrawing] = []
+    entries = payload.get("drawings", []) if isinstance(payload, dict) else []
+    for index, entry in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("kind", ""))
+        if kind not in DRAWING_KINDS:
+            continue
+        try:
+            x = float(entry.get("x", 0))
+            y = float(entry.get("y", 0))
+            width = max(24.0, float(entry.get("width", 160)))
+            height = max(20.0, float(entry.get("height", 60)))
+            opacity = max(0.0, min(1.0, float(entry.get("opacity", 1))))
+            font_size = max(8.0, min(96.0, float(entry.get("font_size", 16))))
+            x1 = float(entry.get("x1", x))
+            y1 = float(entry.get("y1", y + height / 2))
+            x2 = float(entry.get("x2", x + width))
+            y2 = float(entry.get("y2", y + height / 2))
+        except (TypeError, ValueError):
+            continue
+        arrow_type = str(entry.get("arrow_type", "end"))
+        line_style = str(entry.get("line_style", "solid"))
+        drawings.append(
+            {
+                "id": str(entry.get("id", "")).strip() or f"drawing-{index + 1}",
+                "kind": kind,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "text": str(entry.get("text", "Text")),
+                "font_size": font_size,
+                "color": normalize_drawing_color(entry.get("color")),
+                "opacity": opacity,
+                "arrow_type": (
+                    arrow_type if arrow_type in DRAWING_ARROW_TYPES else "end"
+                ),
+                "line_style": (
+                    line_style if line_style in DRAWING_LINE_STYLES else "solid"
+                ),
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+            }
+        )
+    return drawings
 
 
 def normalize_canvas_region_color(value: object) -> str:
@@ -1444,6 +1527,14 @@ def apply_layout_positions(
                 layout = node.setdefault("layout", {})
                 if isinstance(layout, dict):
                     layout["visible"] = False
+            if position.get("show_label") is False:
+                layout = node.setdefault("layout", {})
+                if isinstance(layout, dict):
+                    layout["show_label"] = False
+            if position.get("show_arrow") is False:
+                layout = node.setdefault("layout", {})
+                if isinstance(layout, dict):
+                    layout["show_arrow"] = False
             edge_offset = edge_offset_from_layout(position)
             if edge_offset["x"] or edge_offset["y"]:
                 layout = node.setdefault("layout", {})
@@ -2014,7 +2105,13 @@ class State(rx.State):
     diagram_nodes: list[DiagramNode] = []
     diagram_edges: list[DiagramEdge] = []
     canvas_regions: list[CanvasRegion] = []
-    diagram_model: DiagramModel = {"components": [], "connections": [], "regions": []}
+    canvas_drawings: list[CanvasDrawing] = []
+    diagram_model: DiagramModel = {
+        "components": [],
+        "connections": [],
+        "regions": [],
+        "drawings": [],
+    }
     network_component_rows: list[NetworkObjectComponentRow] = []
     network_connection_rows: list[NetworkObjectConnectionRow] = []
     canvas_bus_names: list[str] = []
@@ -2023,10 +2120,18 @@ class State(rx.State):
     active_view: str = "canvas"
     show_left_sidebar: bool = True
     show_right_sidebar: bool = True
+    show_canvas_pattern: bool = True
+    canvas_color: str = "#f8fafc"
+    canvas_transparent: bool = False
+    canvas_font: str = CANVAS_FONT_OPTIONS[0][1]
     route_version: int = 0
     fit_view_version: int = 0
     selected_node_id: str = ""
     selected_component_name: str = ""
+    selected_bus_name_draft: str = ""
+    selected_component_is_branch: bool = False
+    selected_branch_label_visible: bool = True
+    selected_branch_arrow_visible: bool = True
     selected_attr_rows: list[DiagramAttr] = []
     component_counters: dict[str, int] = {}
     canvas_undo_stack: list[CanvasSnapshot] = []
@@ -2035,6 +2140,7 @@ class State(rx.State):
     can_redo_canvas: bool = False
     armed_component: str = ""
     armed_branch_component: str = ""
+    armed_drawing_tool: str = ""
     rectangle_selection_armed: bool = False
     pending_branch_node_id: str = ""
     branch_bus0_node_id: str = ""
@@ -2144,6 +2250,7 @@ class State(rx.State):
         self.visible_canvas_carriers = []
         self.carrier_visibility_initialized = False
         self.canvas_regions = []
+        self.canvas_drawings = []
         self.is_mark_region_dialog_open = False
         self.mark_region_name = ""
         self.pending_region_bounds = {}
@@ -3413,11 +3520,13 @@ Last_path = "~"
         return {
             "diagram_nodes": copy.deepcopy(self.diagram_nodes),
             "canvas_regions": copy.deepcopy(self.canvas_regions),
+            "canvas_drawings": copy.deepcopy(self.canvas_drawings),
             "component_counters": copy.deepcopy(self.component_counters),
             "route_version": self.route_version,
             "selected_node_id": self.selected_node_id,
             "armed_component": self.armed_component,
             "armed_branch_component": self.armed_branch_component,
+            "armed_drawing_tool": self.armed_drawing_tool,
             "rectangle_selection_armed": self.rectangle_selection_armed,
             "pending_branch_node_id": self.pending_branch_node_id,
             "branch_bus0_node_id": self.branch_bus0_node_id,
@@ -3449,10 +3558,12 @@ Last_path = "~"
         """Restore canvas state from a history snapshot."""
         self.diagram_nodes = copy.deepcopy(snapshot["diagram_nodes"])
         self.canvas_regions = copy.deepcopy(snapshot["canvas_regions"])
+        self.canvas_drawings = copy.deepcopy(snapshot["canvas_drawings"])
         self.component_counters = copy.deepcopy(snapshot["component_counters"])
         self.route_version = int(snapshot["route_version"])
         self.armed_component = str(snapshot["armed_component"])
         self.armed_branch_component = str(snapshot["armed_branch_component"])
+        self.armed_drawing_tool = str(snapshot["armed_drawing_tool"])
         self.rectangle_selection_armed = bool(snapshot["rectangle_selection_armed"])
         self.pending_branch_node_id = str(snapshot["pending_branch_node_id"])
         self.branch_bus0_node_id = str(snapshot["branch_bus0_node_id"])
@@ -3798,7 +3909,7 @@ Last_path = "~"
             )
             self.network_name = str(network.name or file_name)
             print(network)
-            self._populate_canvas_from_network(network, trigger_route=False)
+            self._populate_canvas_from_network(network)
             self._mark_network_saved()
             self.load_message = f"Loaded {file_name} onto canvas."
             self.export_message = f"Loaded {file_name} onto canvas."
@@ -3846,8 +3957,14 @@ Last_path = "~"
             )
             layout_positions = await asyncio.to_thread(load_layout_positions, path)
             layout_regions = await asyncio.to_thread(load_layout_regions, path)
+            layout_drawings = await asyncio.to_thread(load_layout_drawings, path)
             apply_layout_positions(diagram_nodes, layout_positions)
-            self._apply_canvas_nodes(diagram_nodes, component_counters, layout_regions)
+            self._apply_canvas_nodes(
+                diagram_nodes,
+                component_counters,
+                layout_regions,
+                layout_drawings,
+            )
             self._mark_network_saved()
             self.load_message = f"Loaded {file_name} onto canvas."
             self.export_message = f"Loaded {file_name} onto canvas."
@@ -4008,8 +4125,14 @@ Last_path = "~"
         )
         layout_positions = await asyncio.to_thread(load_layout_positions, network_path)
         layout_regions = await asyncio.to_thread(load_layout_regions, network_path)
+        layout_drawings = await asyncio.to_thread(load_layout_drawings, network_path)
         apply_layout_positions(diagram_nodes, layout_positions)
-        self._apply_canvas_nodes(diagram_nodes, component_counters, layout_regions)
+        self._apply_canvas_nodes(
+            diagram_nodes,
+            component_counters,
+            layout_regions,
+            layout_drawings,
+        )
         if remember and is_pypsa_csv_folder(network_path):
             await asyncio.to_thread(write_last_network_folder, network_path)
         yield
@@ -4094,34 +4217,40 @@ Last_path = "~"
     def _populate_canvas_from_network(
         self,
         network: object,
-        trigger_route: bool = False,
     ) -> None:
         """Build diagram nodes and edges from a loaded PyPSA network."""
         diagram_nodes, component_counters = build_canvas_nodes_from_network(network)
         self._apply_canvas_nodes(diagram_nodes, component_counters)
-        if trigger_route:
-            self.route_version += 1
 
     def _apply_canvas_nodes(
         self,
         diagram_nodes: list[DiagramNode],
         component_counters: dict[str, int],
         canvas_regions: list[CanvasRegion] | None = None,
+        canvas_drawings: list[CanvasDrawing] | None = None,
     ) -> None:
         """Assign prepared canvas nodes to state and rebuild derived data."""
         self.diagram_nodes = []
         self.diagram_edges = []
         self.canvas_regions = []
-        self.diagram_model = {"components": [], "connections": [], "regions": []}
+        self.canvas_drawings = []
+        self.diagram_model = {
+            "components": [],
+            "connections": [],
+            "regions": [],
+            "drawings": [],
+        }
         self.network_component_rows = []
         self.network_connection_rows = []
         self.canvas_bus_names = []
         self.selected_node_id = ""
         self.selected_component_name = ""
         self.selected_attr_rows = []
+        self.route_version = 0
         self.component_counters = {}
         self.armed_component = ""
         self.armed_branch_component = ""
+        self.armed_drawing_tool = ""
         self.rectangle_selection_armed = False
         self.pending_branch_node_id = ""
         self.branch_bus0_node_id = ""
@@ -4139,6 +4268,7 @@ Last_path = "~"
         self.diagram_nodes = diagram_nodes
         self.component_counters = component_counters
         self.canvas_regions = copy.deepcopy(canvas_regions or [])
+        self.canvas_drawings = copy.deepcopy(canvas_drawings or [])
         self._sync_diagram_model()
         self._mark_network_saved()
         self._request_canvas_fit_view()
@@ -4201,12 +4331,18 @@ Last_path = "~"
 
     def clear_canvas(self) -> None:
         """Clear all canvas state and selection state."""
-        if self.diagram_nodes or self.canvas_regions:
+        if self.diagram_nodes or self.canvas_regions or self.canvas_drawings:
             self._push_canvas_history()
         self.diagram_nodes = []
         self.diagram_edges = []
         self.canvas_regions = []
-        self.diagram_model = {"components": [], "connections": [], "regions": []}
+        self.canvas_drawings = []
+        self.diagram_model = {
+            "components": [],
+            "connections": [],
+            "regions": [],
+            "drawings": [],
+        }
         self.network_component_rows = []
         self.network_connection_rows = []
         self.canvas_bus_names = []
@@ -4216,6 +4352,7 @@ Last_path = "~"
         self.component_counters = {}
         self.armed_component = ""
         self.armed_branch_component = ""
+        self.armed_drawing_tool = ""
         self.rectangle_selection_armed = False
         self.pending_branch_node_id = ""
         self.branch_bus0_node_id = ""
@@ -4426,6 +4563,27 @@ Last_path = "~"
         """Update whether the right selection sidebar is visible."""
         self.show_right_sidebar = bool(value)
 
+    def set_show_canvas_pattern(self, value: bool) -> None:
+        """Update whether the canvas background pattern is visible."""
+        self.show_canvas_pattern = bool(value)
+
+    def set_canvas_color(self, value: str) -> None:
+        """Set an opaque canvas background colour."""
+        color = str(value).strip().lower()
+        if re.fullmatch(r"#[0-9a-f]{6}", color):
+            self.canvas_color = color
+            self.canvas_transparent = False
+
+    def make_canvas_transparent(self) -> None:
+        """Reveal the white backing behind the canvas."""
+        self.canvas_color = "#ffffff"
+        self.canvas_transparent = True
+
+    def set_canvas_font(self, value: str) -> None:
+        """Set the font used by text throughout the canvas."""
+        if value in {font_stack for _, font_stack in CANVAS_FONT_OPTIONS}:
+            self.canvas_font = value
+
     def show_canvas_view(self) -> None:
         """Show the schematic canvas view."""
         self.active_view = "canvas"
@@ -4577,6 +4735,10 @@ Last_path = "~"
                     if edge_offset["x"] or edge_offset["y"]:
                         next_layout["edge_offset_x"] = edge_offset["x"]
                         next_layout["edge_offset_y"] = edge_offset["y"]
+                    if current_layout.get("show_label") is False:
+                        next_layout["show_label"] = False
+                    if current_layout.get("show_arrow") is False:
+                        next_layout["show_arrow"] = False
                 current_node["layout"] = next_layout
             if isinstance(routed_node.get("hidden"), bool):
                 current_node["hidden"] = bool(routed_node["hidden"])
@@ -5073,6 +5235,7 @@ Last_path = "~"
         if component_name not in NETWORK_MODEL.branch_components:
             return
         self.armed_component = ""
+        self.armed_drawing_tool = ""
         self.rectangle_selection_armed = False
         if self.armed_branch_component == component_name:
             self.armed_branch_component = ""
@@ -5095,6 +5258,7 @@ Last_path = "~"
         if component_name != "buses" and not has_bus_attr(component):
             return
         self.armed_branch_component = ""
+        self.armed_drawing_tool = ""
         self.rectangle_selection_armed = False
         self.pending_branch_node_id = ""
         self.branch_bus0_node_id = ""
@@ -5109,12 +5273,25 @@ Last_path = "~"
         if next_armed:
             self.armed_component = ""
             self.armed_branch_component = ""
+            self.armed_drawing_tool = ""
             self.pending_branch_node_id = ""
             self.branch_bus0_node_id = ""
 
     def set_rectangle_selection_armed(self, armed: bool) -> None:
         """Set whether rectangle selection mode is armed."""
         self.rectangle_selection_armed = bool(armed)
+
+    def arm_drawing_tool(self, drawing_kind: str) -> None:
+        """Arm or disarm a text, rectangle, or arrow placement tool."""
+        kind = str(drawing_kind)
+        if kind not in DRAWING_KINDS:
+            return
+        self.armed_component = ""
+        self.armed_branch_component = ""
+        self.rectangle_selection_armed = False
+        self.pending_branch_node_id = ""
+        self.branch_bus0_node_id = ""
+        self.armed_drawing_tool = "" if self.armed_drawing_tool == kind else kind
 
     def handle_branch_bus_click(self, node_id: str) -> None:
         """Advance the two-click branch creation workflow for a bus node."""
@@ -5723,10 +5900,99 @@ Last_path = "~"
             if node["id"] == node_id:
                 self.show_right_sidebar = True
                 self.selected_component_name = str(node["pypsa_name"])
+                self.selected_component_is_branch = (
+                    node["component"] in NETWORK_MODEL.branch_components
+                )
+                layout = node.get("layout", {})
+                self.selected_branch_label_visible = not (
+                    isinstance(layout, dict) and layout.get("show_label") is False
+                )
+                self.selected_branch_arrow_visible = not (
+                    isinstance(layout, dict) and layout.get("show_arrow") is False
+                )
+                self.selected_bus_name_draft = (
+                    str(node["attrs"].get("name") or node["id"])
+                    if node["component"] == "buses"
+                    else ""
+                )
                 self.selected_attr_rows = self._selected_attr_rows_for_node(node)
                 return
         self.selected_component_name = ""
+        self.selected_bus_name_draft = ""
+        self.selected_component_is_branch = False
+        self.selected_branch_label_visible = True
+        self.selected_branch_arrow_visible = True
         self.selected_attr_rows = []
+
+    def set_selected_bus_name_draft(self, value: str) -> None:
+        """Update the pending name for the selected bus."""
+        self.selected_bus_name_draft = str(value)
+
+    def rename_selected_bus(self) -> None:
+        """Rename the selected bus and update every component reference to it."""
+        new_name = self.selected_bus_name_draft.strip()
+        if not new_name:
+            self.operation_status = "Bus name cannot be empty."
+            return
+        if any(
+            node["component"] == "buses"
+            and node["id"] != self.selected_node_id
+            and str(node["attrs"].get("name") or node["id"]) == new_name
+            for node in self.diagram_nodes
+        ):
+            self.operation_status = f"Bus {new_name} already exists."
+            return
+        self.selected_bus_name_draft = new_name
+        self.update_network_data_row_name("buses", self.selected_node_id, 0, new_name)
+        self.operation_status = f"Renamed bus to {new_name}."
+
+    def set_selected_branch_label_visible(self, visible: bool) -> None:
+        """Set whether the selected branch name is shown on its canvas edge."""
+        for node in self.diagram_nodes:
+            if (
+                node["id"] != self.selected_node_id
+                or node["component"] not in NETWORK_MODEL.branch_components
+            ):
+                continue
+            next_visible = bool(visible)
+            layout = node.setdefault("layout", {})
+            if not isinstance(layout, dict):
+                layout = {}
+                node["layout"] = layout
+            if (layout.get("show_label") is not False) == next_visible:
+                return
+            self._push_canvas_history()
+            if next_visible:
+                layout.pop("show_label", None)
+            else:
+                layout["show_label"] = False
+            self.selected_branch_label_visible = next_visible
+            self._sync_diagram_model()
+            return
+
+    def set_selected_branch_arrow_visible(self, visible: bool) -> None:
+        """Set whether the selected branch shows its target arrow."""
+        for node in self.diagram_nodes:
+            if (
+                node["id"] != self.selected_node_id
+                or node["component"] not in NETWORK_MODEL.branch_components
+            ):
+                continue
+            next_visible = bool(visible)
+            layout = node.setdefault("layout", {})
+            if not isinstance(layout, dict):
+                layout = {}
+                node["layout"] = layout
+            if (layout.get("show_arrow") is not False) == next_visible:
+                return
+            self._push_canvas_history()
+            if next_visible:
+                layout.pop("show_arrow", None)
+            else:
+                layout["show_arrow"] = False
+            self.selected_branch_arrow_visible = next_visible
+            self._sync_diagram_model()
+            return
 
     def is_node_layout_locked(self, node: DiagramNode) -> bool:
         """Return whether a diagram node is locked to its current position."""
@@ -6297,6 +6563,170 @@ Last_path = "~"
         ]
         self._sync_diagram_model()
 
+    def _next_canvas_drawing_id(self) -> str:
+        """Return the next unique drawing id."""
+        existing_ids = {str(drawing["id"]) for drawing in self.canvas_drawings}
+        index = 1
+        while f"drawing-{index}" in existing_ids:
+            index += 1
+        return f"drawing-{index}"
+
+    def add_canvas_drawing(self, drawing_kind: str, x: object, y: object) -> None:
+        """Add one drawing primitive at a canvas position."""
+        kind = str(drawing_kind)
+        if kind not in DRAWING_KINDS:
+            return
+        try:
+            position_x = float(x)
+            position_y = float(y)
+        except (TypeError, ValueError):
+            return
+        defaults = {
+            "text": (160.0, 36.0, "Text", "#111827", 1.0),
+            "rectangle": (180.0, 100.0, "", DEFAULT_DRAWING_COLOR, 0.2),
+            "arrow": (180.0, 40.0, "", "#111827", 1.0),
+        }
+        width, height, text, color, opacity = defaults[kind]
+        self._push_canvas_history()
+        self.canvas_drawings.append(
+            {
+                "id": self._next_canvas_drawing_id(),
+                "kind": kind,
+                "x": position_x,
+                "y": position_y,
+                "width": width,
+                "height": height,
+                "text": text,
+                "font_size": 16.0,
+                "color": color,
+                "opacity": opacity,
+                "arrow_type": "end",
+                "line_style": "solid",
+                "x1": position_x,
+                "y1": position_y,
+                "x2": position_x + width,
+                "y2": position_y,
+            }
+        )
+        self._sync_diagram_model()
+
+    def update_canvas_drawing(
+        self, drawing_id: str, updates: dict[str, object]
+    ) -> None:
+        """Update editable properties for one canvas drawing."""
+        target_id = str(drawing_id)
+        for drawing in self.canvas_drawings:
+            if drawing["id"] != target_id:
+                continue
+            next_values: dict[str, object] = {}
+            if "text" in updates and drawing["kind"] == "text":
+                next_values["text"] = str(updates["text"])
+            if "font_size" in updates and drawing["kind"] == "text":
+                try:
+                    next_values["font_size"] = max(
+                        8.0, min(96.0, float(updates["font_size"]))
+                    )
+                except (TypeError, ValueError):
+                    pass
+            for dimension in ("width", "height"):
+                if dimension not in updates or drawing["kind"] == "arrow":
+                    continue
+                try:
+                    minimum = 24.0 if dimension == "width" else 20.0
+                    next_values[dimension] = max(minimum, float(updates[dimension]))
+                except (TypeError, ValueError):
+                    pass
+            if "color" in updates:
+                next_values["color"] = normalize_drawing_color(updates["color"])
+            if "opacity" in updates:
+                try:
+                    next_values["opacity"] = max(
+                        0.0, min(1.0, float(updates["opacity"]))
+                    )
+                except (TypeError, ValueError):
+                    pass
+            arrow_type = str(updates.get("arrow_type", ""))
+            if drawing["kind"] == "arrow" and arrow_type in DRAWING_ARROW_TYPES:
+                next_values["arrow_type"] = arrow_type
+            line_style = str(updates.get("line_style", ""))
+            if drawing["kind"] == "arrow" and line_style in DRAWING_LINE_STYLES:
+                next_values["line_style"] = line_style
+            if drawing["kind"] == "arrow" and any(
+                key in updates for key in ("x1", "y1", "x2", "y2")
+            ):
+                try:
+                    x1 = float(updates.get("x1", drawing.get("x1", drawing["x"])))
+                    y1 = float(updates.get("y1", drawing.get("y1", drawing["y"])))
+                    x2 = float(
+                        updates.get(
+                            "x2", drawing.get("x2", drawing["x"] + drawing["width"])
+                        )
+                    )
+                    y2 = float(
+                        updates.get(
+                            "y2", drawing.get("y2", drawing["y"] + drawing["height"])
+                        )
+                    )
+                    next_values.update(
+                        {
+                            "x1": x1,
+                            "y1": y1,
+                            "x2": x2,
+                            "y2": y2,
+                            "x": min(x1, x2),
+                            "y": min(y1, y2),
+                            "width": abs(x2 - x1),
+                            "height": abs(y2 - y1),
+                        }
+                    )
+                except (TypeError, ValueError):
+                    pass
+            if not next_values or all(
+                drawing.get(key) == value for key, value in next_values.items()
+            ):
+                return
+            self._push_canvas_history()
+            drawing.update(next_values)
+            self._sync_diagram_model()
+            return
+
+    def move_canvas_drawing(self, drawing_id: str, x: object, y: object) -> None:
+        """Move one canvas drawing to a new flow-space position."""
+        try:
+            position = {"x": float(x), "y": float(y)}
+        except (TypeError, ValueError):
+            return
+        for drawing in self.canvas_drawings:
+            if drawing["id"] != str(drawing_id):
+                continue
+            if drawing["x"] == position["x"] and drawing["y"] == position["y"]:
+                return
+            self._push_canvas_history()
+            if drawing["kind"] == "arrow":
+                delta_x = position["x"] - drawing["x"]
+                delta_y = position["y"] - drawing["y"]
+                drawing["x1"] = float(drawing.get("x1", drawing["x"])) + delta_x
+                drawing["x2"] = (
+                    float(drawing.get("x2", drawing["x"] + drawing["width"])) + delta_x
+                )
+                default_y = drawing["y"] + drawing["height"] / 2
+                drawing["y1"] = float(drawing.get("y1", default_y)) + delta_y
+                drawing["y2"] = float(drawing.get("y2", default_y)) + delta_y
+            drawing.update(position)
+            self._sync_diagram_model()
+            return
+
+    def delete_canvas_drawing(self, drawing_id: str) -> None:
+        """Delete one canvas drawing by id."""
+        target_id = str(drawing_id)
+        if not any(drawing["id"] == target_id for drawing in self.canvas_drawings):
+            return
+        self._push_canvas_history()
+        self.canvas_drawings = [
+            drawing for drawing in self.canvas_drawings if drawing["id"] != target_id
+        ]
+        self._sync_diagram_model()
+
     def _carrier_table_values(self) -> list[str]:
         """Return carrier names from the editable carriers table."""
         table = self._ensure_network_data_table("carriers")
@@ -6464,6 +6894,7 @@ Last_path = "~"
             "delete",
             "toggle_lock",
             "rotate_bus",
+            "resize_bus",
             "hide",
             "lock_selection",
             "mark_regions",
@@ -6474,9 +6905,40 @@ Last_path = "~"
             "hide_region_summary",
             "unhide_region_summary",
             "reset_edge_offset",
+            "add_drawing",
+            "update_drawing",
+            "move_drawing",
         }:
             return
-        if target_kind not in {"component", "branch", "edge", "selection", "region"}:
+        if target_kind not in {
+            "component",
+            "branch",
+            "edge",
+            "selection",
+            "region",
+            "drawing",
+        }:
+            return
+        if target_kind == "drawing":
+            drawing_id = str(payload.get("drawing_id", ""))
+            if action_id == "add_drawing":
+                self.add_canvas_drawing(
+                    str(payload.get("drawing_kind", "")),
+                    payload.get("x", 0),
+                    payload.get("y", 0),
+                )
+            if action_id == "update_drawing":
+                updates = payload.get("drawing_updates", {})
+                if isinstance(updates, dict):
+                    self.update_canvas_drawing(drawing_id, updates)
+            if action_id == "move_drawing":
+                self.move_canvas_drawing(
+                    drawing_id,
+                    payload.get("x", 0),
+                    payload.get("y", 0),
+                )
+            if action_id == "delete":
+                self.delete_canvas_drawing(drawing_id)
             return
         if action_id == "finish_rectangle_selection":
             self.rectangle_selection_armed = False
@@ -6547,11 +7009,69 @@ Last_path = "~"
             self.rotate_bus_node(node_id)
             return
 
+        if action_id == "resize_bus" and target_kind == "component":
+            self.resize_bus_node(
+                node_id,
+                payload.get("bus_symbol_length", 0),
+                payload.get("bus_symbol_min_length", 0),
+                payload.get("bus_length_delta", 0),
+            )
+            return
+
         if action_id == "hide":
             self.set_node_canvas_visible(node_id, False)
 
         if action_id == "reset_edge_offset" and target_kind == "edge":
             self.reset_edge_offset(node_id)
+
+    def resize_bus_node(
+        self,
+        node_id: str,
+        current_length: object,
+        minimum_length: object,
+        delta: object,
+    ) -> None:
+        """Resize a visible busbar symmetrically by four pixels."""
+        try:
+            length = float(current_length)
+            minimum = max(CANVAS_BUS_MIN_LENGTH, float(minimum_length))
+            increment = float(delta)
+        except (TypeError, ValueError):
+            return
+        if increment not in {-4.0, 4.0}:
+            return
+
+        target_node_id = str(node_id)
+        for node in self.diagram_nodes:
+            if (
+                node["id"] != target_node_id
+                or node.get("hidden")
+                or node["component"] != "buses"
+            ):
+                continue
+            resized_length = max(minimum, length + increment)
+            layout = node.setdefault("layout", {})
+            if not isinstance(layout, dict):
+                layout = {}
+                node["layout"] = layout
+            if layout.get("bus_symbol_length") == resized_length:
+                return
+            self._push_canvas_history()
+            layout["bus_symbol_length"] = resized_length
+            position = node.setdefault("position", {})
+            if isinstance(position, dict):
+                axis = (
+                    "x"
+                    if normalize_bus_orientation(layout.get("bus_orientation"))
+                    == "horizontal"
+                    else "y"
+                )
+                position[axis] = (
+                    float(position.get(axis, 0)) - (resized_length - length) / 2
+                )
+            self._mark_network_dirty()
+            self._sync_diagram_model()
+            return
 
     def update_edge_offset(self, payload: dict[str, object]) -> None:
         """Persist a manual edge offset on the backing component node layout."""
@@ -6835,6 +7355,7 @@ Last_path = "~"
             "components": components,
             "connections": connections,
             "regions": copy.deepcopy(self.canvas_regions),
+            "drawings": copy.deepcopy(self.canvas_drawings),
         }
         self.network_component_rows = [
             {
@@ -6926,7 +7447,14 @@ Last_path = "~"
                             "sourceHandle": "right-source",
                             "targetHandle": "left-target",
                             "type": "step",
-                            "label": str(attrs.get("name") or node["id"]),
+                            "label": (
+                                str(attrs.get("name") or node["id"])
+                                if node.get("layout", {}).get("show_label") is not False
+                                else None
+                            ),
+                            "show_arrow": (
+                                node.get("layout", {}).get("show_arrow") is not False
+                            ),
                             "component": component_name,
                             "icon_src": node.get("icon_src", ""),
                             "icon_svg": node.get("icon_svg", ""),

@@ -115,7 +115,8 @@ function SchematicStepEdge({
   const labelOffset = edgeLabelOffset(rotateLabel);
   const showEdgeSymbol = shouldRenderEdgeSymbol(data.component) && data.iconSrc;
   const edgeSymbolSize = edgeSymbolSizeForComponent(data.component);
-  const showBranchTargetArrow = isBranchEdgeComponent(data.component);
+  const showBranchTargetArrow =
+    isBranchEdgeComponent(data.component) && data.showBranchTargetArrow !== false;
   const handleEdgePointerDown = useCallbackReactFlowCanvas(
     (event) => {
       if (!selected || event.button !== 0 || !data.componentNodeId) return;

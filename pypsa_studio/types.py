@@ -60,6 +60,7 @@ class DiagramEdge(TypedDict):
     icon_svg: str | None
     style: dict[str, object]
     edge_offset: dict[str, float]
+    show_arrow: NotRequired[bool]
     attrs: dict[str, object]
 
 
@@ -75,10 +76,30 @@ class CanvasRegion(TypedDict):
     summary_node_ids: NotRequired[list[str]]
 
 
+class CanvasDrawing(TypedDict):
+    id: str
+    kind: str
+    x: float
+    y: float
+    width: float
+    height: float
+    text: NotRequired[str]
+    font_size: NotRequired[float]
+    color: NotRequired[str]
+    opacity: NotRequired[float]
+    arrow_type: NotRequired[str]
+    line_style: NotRequired[str]
+    x1: NotRequired[float]
+    y1: NotRequired[float]
+    x2: NotRequired[float]
+    y2: NotRequired[float]
+
+
 class DiagramModel(TypedDict):
     components: list[dict[str, object]]
     connections: list[dict[str, object]]
     regions: list[CanvasRegion]
+    drawings: list[CanvasDrawing]
 
 
 class NetworkObjectComponentRow(TypedDict):
@@ -221,11 +242,13 @@ class CarrierVisibilityRow(TypedDict):
 class CanvasSnapshot(TypedDict):
     diagram_nodes: list[DiagramNode]
     canvas_regions: list[CanvasRegion]
+    canvas_drawings: list[CanvasDrawing]
     component_counters: dict[str, int]
     route_version: int
     selected_node_id: str
     armed_component: str
     armed_branch_component: str
+    armed_drawing_tool: str
     rectangle_selection_armed: bool
     pending_branch_node_id: str
     branch_bus0_node_id: str

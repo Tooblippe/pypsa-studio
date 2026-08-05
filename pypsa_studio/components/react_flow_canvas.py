@@ -16,6 +16,7 @@ CUSTOM_CODE_PARTS = (
     "selection.jsx",
     "geometry.jsx",
     "regions.jsx",
+    "drawings.jsx",
     "canvas_inner.jsx",
 )
 
@@ -31,11 +32,17 @@ class ReactFlowCanvas(rx.Component):
     nodes: rx.Var[list[dict[str, Any]]]
     edges: rx.Var[list[dict[str, Any]]]
     regions: rx.Var[list[dict[str, Any]]]
+    drawings: rx.Var[list[dict[str, Any]]]
     route_version: rx.Var[int]
     fit_view_version: rx.Var[int]
     selected_node_id: rx.Var[str]
     armed_component: rx.Var[str]
     armed_branch_component: rx.Var[str]
+    armed_drawing_tool: rx.Var[str]
+    show_canvas_pattern: rx.Var[bool]
+    canvas_color: rx.Var[str]
+    canvas_transparent: rx.Var[bool]
+    canvas_font: rx.Var[str]
     branch_bus0_node_id: rx.Var[str]
     rectangle_selection_armed: rx.Var[bool]
 

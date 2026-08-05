@@ -51,12 +51,12 @@ function SchematicNode({ data, selected }) {
   const symbolStyle = voltageColor
     ? { width: "100%", height: "100%", color: voltageColor, filter: "none" }
     : { width: "100%", height: "100%" };
-  const shouldRotateSymbol = shouldRotateIconForBusSide(data.component, data.busSide);
+  const symbolTransform = iconTransformForBusSide(data.component, data.busSide);
   const isNegativeGenerator = hasNegativeGeneratorSign(data);
   const symbolLayerStyle = {
     width: `${symbolMeta.width}px`,
     height: `${symbolHeight}px`,
-    transform: shouldRotateSymbol ? "rotate(180deg)" : "none",
+    transform: symbolTransform,
   };
   const nodeStyle = {
     ...(voltageColor ? { "--voltage-color": voltageColor } : {}),
