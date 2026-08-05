@@ -20,7 +20,7 @@ Voltage_type_options = [
 ]
 
 [FilePicker]
-Last_path = "C:\\Users\\tobie\\PycharmProjects\\pypsa-network-builder-v2\\test_networks\\debug_network\\debug"
+Last_path = "C:\\Users\\tobie\\PycharmProjects\\afripow-eskom-training\\network"
 
 [[network_data.components]]
 component = "snapshots"

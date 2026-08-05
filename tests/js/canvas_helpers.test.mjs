@@ -50,9 +50,10 @@ function loadHelpers() {
       flowRectForRegion,
       flowRectsIntersect,
       safeHandleId,
-      shouldRotateIconForBusSide,
+      iconTransformForBusSide,
       symbolMetaForComponent,
       busSymbolLengthForHandles,
+      busMinimumLengthForHandles,
       sideForBusConnection,
       buildBusConnectionRouting,
       edgeOffsetFromData,
@@ -156,7 +157,11 @@ test("component metadata helpers cover defaults and malformed payloads", () => {
   assert.equal(helpers.iconContactPercent("loads", "left"), 0);
   assert.deepEqual(plain(helpers.connectorTerminalSides("stores")), ["left"]);
   assert.equal(helpers.isAttachableComponent("lines"), false);
-  assert.equal(helpers.shouldRotateIconForBusSide("generators", "right"), true);
+  assert.equal(helpers.iconTransformForBusSide("generators", "right"), "scaleX(-1)");
+  assert.equal(
+    helpers.iconTransformForBusSide("storage_units", "left"),
+    "scaleX(-1)",
+  );
   assert.equal(
     helpers.hasNegativeGeneratorSign({
       component: "generators",
@@ -216,6 +221,8 @@ test("safeHandleId sanitizes edge identifiers", () => {
 
 test("busSymbolLengthForHandles grows with side count", () => {
   assert.equal(helpers.busSymbolLengthForHandles([]), 72);
+  assert.equal(helpers.busSymbolLengthForHandles([], 70), 70);
+  assert.equal(helpers.busMinimumLengthForHandles([]), 24);
   assert.equal(
     helpers.busSymbolLengthForHandles([
       { side: "left" },

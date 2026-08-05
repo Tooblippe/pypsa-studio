@@ -27,6 +27,40 @@ async def drain_async_generator(generator: Any) -> list[object]:
     return yielded
 
 
+def test_canvas_background_settings(tmp_path: Path, monkeypatch) -> None:
+    """Update canvas pattern, colour, and transparency settings."""
+    state = make_state(tmp_path, monkeypatch)
+
+    state.set_show_canvas_pattern(False)
+    state.set_canvas_color("#DC2626")
+
+    assert state.show_canvas_pattern is False
+    assert state.canvas_color == "#dc2626"
+    assert state.canvas_transparent is False
+
+    state.make_canvas_transparent()
+
+    assert state.canvas_color == "#ffffff"
+    assert state.canvas_transparent is True
+
+    state.set_canvas_font("Bahnschrift, sans-serif")
+
+    assert state.canvas_font == "Bahnschrift, sans-serif"
+
+    state.set_canvas_font("'Ubuntu Mono', Consolas, monospace")
+
+    assert state.canvas_font == "'Ubuntu Mono', Consolas, monospace"
+
+    state.set_canvas_font("Comic Sans MS")
+
+    assert state.canvas_font == "'Ubuntu Mono', Consolas, monospace"
+
+    state.set_canvas_color("invalid")
+
+    assert state.canvas_color == "#ffffff"
+    assert state.canvas_transparent is True
+
+
 def test_file_picker_and_settings_helpers(tmp_path: Path, monkeypatch) -> None:
     """Exercise picker rows, settings TOML, and upload cleanup helpers."""
     state = make_state(tmp_path, monkeypatch)
@@ -150,6 +184,24 @@ def test_network_table_and_layout_helpers(tmp_path: Path) -> None:
                         "summary_node_ids": ["bus_1", ""],
                     }
                 ],
+                "drawings": [
+                    {
+                        "id": "drawing-1",
+                        "kind": "arrow",
+                        "x": 5,
+                        "y": 6,
+                        "width": 120,
+                        "height": 30,
+                        "color": "#DC2626",
+                        "opacity": 0.5,
+                        "arrow_type": "both",
+                        "line_style": "dashed",
+                        "x1": 5,
+                        "y1": 21,
+                        "x2": 125,
+                        "y2": 80,
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -157,10 +209,14 @@ def test_network_table_and_layout_helpers(tmp_path: Path) -> None:
 
     positions = st.load_layout_positions(csv_folder)
     regions = st.load_layout_regions(csv_folder)
+    drawings = st.load_layout_drawings(csv_folder)
 
     assert positions[("buses", "bus_a")]["locked"] is True
     assert regions[0]["id"] == "region-1"
     assert regions[0]["color"] == "#16a34a"
+    assert drawings[0]["color"] == "#dc2626"
+    assert drawings[0]["arrow_type"] == "both"
+    assert (drawings[0]["x2"], drawings[0]["y2"]) == (125.0, 80.0)
     assert st.edge_offset_from_layout(
         {"edge_offset_x": "5", "edge_offset_y": "bad"}
     ) == {
@@ -224,7 +280,12 @@ def test_network_import_export_helpers(tmp_path: Path) -> None:
                 "component": "generators",
                 "position": {"x": 0, "y": 20},
                 "attrs": {"name": "gen_a", "bus": "bus_a", "p_nom": 5},
-                "layout": {"bus_side": "left", "edge_offset_y": 7},
+                "layout": {
+                    "bus_side": "left",
+                    "edge_offset_y": 7,
+                    "show_label": False,
+                    "show_arrow": False,
+                },
             },
         ],
         "regions": [
@@ -238,6 +299,20 @@ def test_network_import_export_helpers(tmp_path: Path) -> None:
                 "color": "#2563eb",
                 "summary": True,
                 "summary_node_ids": ["bus_1"],
+            }
+        ],
+        "drawings": [
+            {
+                "id": "drawing-1",
+                "kind": "text",
+                "x": 25,
+                "y": 35,
+                "width": 160,
+                "height": 36,
+                "text": "Grid note",
+                "font_size": 22,
+                "color": "#111827",
+                "opacity": 1,
             }
         ],
     }
@@ -260,11 +335,21 @@ def test_network_import_export_helpers(tmp_path: Path) -> None:
     assert exported == export_folder
     assert (export_folder / "buses.csv").exists()
     assert (
+        st.load_layout_positions(export_folder)[("generators", "gen_a")]["show_label"]
+        is False
+    )
+    assert (
+        st.load_layout_positions(export_folder)[("generators", "gen_a")]["show_arrow"]
+        is False
+    )
+    assert (
         json.loads(st.layout_sidecar_path(export_folder).read_text(encoding="utf-8"))[
             "regions"
         ][0]["name"]
         == "North"
     )
+    assert st.load_layout_drawings(export_folder)[0]["text"] == "Grid note"
+    assert st.load_layout_drawings(export_folder)[0]["font_size"] == 22.0
 
 
 def test_canvas_state_mutations(tmp_path: Path, monkeypatch) -> None:
@@ -284,6 +369,32 @@ def test_canvas_state_mutations(tmp_path: Path, monkeypatch) -> None:
     state.set_node_layout_locked("generator_1", True)
     state.toggle_node_layout_locked("generator_1")
     assert not state.is_node_layout_locked(state.diagram_nodes[1])
+
+    state.handle_canvas_context_menu_action(
+        {
+            "action_id": "resize_bus",
+            "target_kind": "component",
+            "node_id": "bus_1",
+            "bus_symbol_length": 72,
+            "bus_symbol_min_length": 24,
+            "bus_length_delta": 4,
+        }
+    )
+    assert state.diagram_nodes[0]["layout"]["bus_symbol_length"] == 76.0
+    assert state.diagram_nodes[0]["position"]["y"] == 98.0
+
+    state.handle_canvas_context_menu_action(
+        {
+            "action_id": "resize_bus",
+            "target_kind": "component",
+            "node_id": "bus_1",
+            "bus_symbol_length": 76,
+            "bus_symbol_min_length": 24,
+            "bus_length_delta": -4,
+        }
+    )
+    assert state.diagram_nodes[0]["layout"]["bus_symbol_length"] == 72.0
+    assert state.diagram_nodes[0]["position"]["y"] == 100.0
 
     state.rotate_bus_node("bus_1")
     assert state.diagram_nodes[0]["layout"]["bus_orientation"] == "horizontal"
@@ -399,6 +510,141 @@ def test_network_data_state_mutations(tmp_path: Path, monkeypatch) -> None:
     state.set_carrier_visibility_dialog_open(False)
     state._mark_network_saved()
     assert not state._has_unsaved_network_changes()
+
+
+def test_component_data_bus_rename_updates_references(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Rename a selected bus only on commit and cascade its references."""
+    state = make_state(tmp_path, monkeypatch)
+    state._add_diagram_node_at("buses", 100, 100)
+    state._add_diagram_node_at("generators", 20, 108, bus_node_id="bus_1")
+    state.select_node("bus_1")
+
+    state.set_selected_bus_name_draft("main_bus")
+    generator = next(
+        node for node in state.diagram_nodes if node["id"] == "generator_1"
+    )
+    assert generator["attrs"]["bus"] == "bus_1"
+
+    state.rename_selected_bus()
+
+    bus = next(node for node in state.diagram_nodes if node["id"] == "bus_1")
+    assert bus["attrs"]["name"] == "main_bus"
+    assert generator["attrs"]["bus"] == "main_bus"
+    assert state.canvas_bus_names == ["main_bus"]
+    assert state.diagram_edges[0]["id"] == "attach:generator_1:bus_1"
+
+
+def test_canvas_drawing_mutations(tmp_path: Path, monkeypatch) -> None:
+    """Add, edit, move, persist in the model, and delete canvas drawings."""
+    state = make_state(tmp_path, monkeypatch)
+    state.arm_drawing_tool("text")
+    state.handle_canvas_context_menu_action(
+        {
+            "action_id": "add_drawing",
+            "target_kind": "drawing",
+            "drawing_kind": "text",
+            "x": 10,
+            "y": 20,
+        }
+    )
+
+    drawing = state.canvas_drawings[0]
+    state.handle_canvas_context_menu_action(
+        {
+            "action_id": "update_drawing",
+            "target_kind": "drawing",
+            "drawing_id": drawing["id"],
+            "drawing_updates": {
+                "text": "Updated note",
+                "font_size": 24,
+                "width": 260,
+                "height": 90,
+                "color": "#dc2626",
+            },
+        }
+    )
+    state.handle_canvas_context_menu_action(
+        {
+            "action_id": "move_drawing",
+            "target_kind": "drawing",
+            "drawing_id": drawing["id"],
+            "x": 30,
+            "y": 40,
+        }
+    )
+
+    assert drawing["text"] == "Updated note"
+    assert drawing["color"] == "#dc2626"
+    assert drawing["font_size"] == 24.0
+    assert (drawing["width"], drawing["height"]) == (260.0, 90.0)
+    assert (drawing["x"], drawing["y"]) == (30.0, 40.0)
+    assert state.diagram_model["drawings"][0]["text"] == "Updated note"
+
+    state.add_canvas_drawing("arrow", 100, 100)
+    arrow = state.canvas_drawings[1]
+    state.update_canvas_drawing(
+        arrow["id"],
+        {"x1": 100, "y1": 100, "x2": 40, "y2": 180},
+    )
+    state.move_canvas_drawing(arrow["id"], 60, 120)
+
+    assert (arrow["x1"], arrow["y1"], arrow["x2"], arrow["y2"]) == (
+        120.0,
+        120.0,
+        60.0,
+        200.0,
+    )
+    assert (arrow["width"], arrow["height"]) == (60.0, 80.0)
+
+    state.handle_canvas_context_menu_action(
+        {
+            "action_id": "delete",
+            "target_kind": "drawing",
+            "drawing_id": drawing["id"],
+        }
+    )
+    state.delete_canvas_drawing(arrow["id"])
+
+    assert state.canvas_drawings == []
+
+
+def test_branch_name_label_can_be_hidden(tmp_path: Path, monkeypatch) -> None:
+    """Hide a selected branch name without changing the component name."""
+    state = make_state(tmp_path, monkeypatch)
+    state._add_diagram_node_at("buses", 100, 100)
+    state._add_diagram_node_at("buses", 300, 100)
+    state.arm_branch_component("lines")
+    state.handle_branch_bus_click("bus_1")
+    state.handle_branch_bus_click("bus_2")
+
+    branch = next(node for node in state.diagram_nodes if node["component"] == "lines")
+    branch_name = branch["attrs"]["name"]
+    assert state.selected_component_is_branch
+    assert state.selected_branch_label_visible
+    assert state.selected_branch_arrow_visible
+    assert state.diagram_edges[0]["label"] == branch_name
+    assert state.diagram_edges[0]["show_arrow"] is True
+
+    state.set_selected_branch_label_visible(False)
+
+    assert branch["attrs"]["name"] == branch_name
+    assert branch["layout"]["show_label"] is False
+    assert state.diagram_edges[0]["label"] is None
+
+    state.set_selected_branch_arrow_visible(False)
+
+    assert branch["layout"]["show_arrow"] is False
+    assert state.diagram_edges[0]["show_arrow"] is False
+
+    routed = state._router_network()
+    state._apply_routed_network(routed)
+
+    routed_branch = next(
+        node for node in state.diagram_nodes if node["id"] == branch["id"]
+    )
+    assert routed_branch["layout"]["show_arrow"] is False
 
 
 def test_branch_file_picker_and_router_state(tmp_path: Path, monkeypatch) -> None:
@@ -536,6 +782,7 @@ def test_save_export_and_pending_actions(tmp_path: Path, monkeypatch) -> None:
 def test_load_canvas_from_selected_network_path(tmp_path: Path, monkeypatch) -> None:
     """Exercise the async local network load path."""
     state = make_state(tmp_path, monkeypatch)
+    state.route_version = 7
     network = pypsa.Network()
     network.name = "loaded"
     network.add("Bus", "bus_a")
@@ -576,6 +823,7 @@ def test_load_canvas_from_selected_network_path(tmp_path: Path, monkeypatch) -> 
     assert state.network_name == "loaded"
     assert state.diagram_nodes[0]["position"] == {"x": 11.0, "y": 22.0}
     assert state.canvas_regions[0]["name"] == "Area"
+    assert state.route_version == 0
     assert state.save_network_format == "csv"
 
     state.network_file_path = str(csv_folder)

@@ -155,6 +155,8 @@ def test_apply_layout_positions_preserves_saved_layout() -> None:
                 "bus_orientation": "horizontal",
                 "locked": True,
                 "visible": False,
+                "show_label": False,
+                "show_arrow": False,
             }
         },
     )
@@ -164,4 +166,6 @@ def test_apply_layout_positions_preserves_saved_layout() -> None:
         "bus_orientation": "horizontal",
         "locked": True,
         "visible": False,
+        "show_label": False,
+        "show_arrow": False,
     }

@@ -275,6 +275,7 @@ def _write_layout_sidecar(target_folder: Path, diagram_model: dict[str, Any]) ->
     """Write builder-only canvas positions next to the PyPSA network export."""
     positions: list[dict[str, Any]] = []
     regions: list[dict[str, Any]] = []
+    drawings: list[dict[str, Any]] = []
     for component in diagram_model.get("components", []):
         if not isinstance(component, dict):
             continue
@@ -308,6 +309,10 @@ def _write_layout_sidecar(target_folder: Path, diagram_model: dict[str, Any]) ->
                 position_entry["locked"] = True
             if layout.get("visible") is False:
                 position_entry["visible"] = False
+            if layout.get("show_label") is False:
+                position_entry["show_label"] = False
+            if layout.get("show_arrow") is False:
+                position_entry["show_arrow"] = False
             try:
                 edge_offset_x = float(layout.get("edge_offset_x", 0))
                 edge_offset_y = float(layout.get("edge_offset_y", 0))
@@ -350,10 +355,55 @@ def _write_layout_sidecar(target_folder: Path, diagram_model: dict[str, Any]) ->
             }
         )
 
+    for drawing in diagram_model.get("drawings", []):
+        if not isinstance(drawing, dict):
+            continue
+        try:
+            x = float(drawing.get("x", 0))
+            y = float(drawing.get("y", 0))
+            width = float(drawing.get("width", 0))
+            height = float(drawing.get("height", 0))
+            opacity = float(drawing.get("opacity", 1))
+            font_size = float(drawing.get("font_size", 16))
+            x1 = float(drawing.get("x1", x))
+            y1 = float(drawing.get("y1", y + height / 2))
+            x2 = float(drawing.get("x2", x + width))
+            y2 = float(drawing.get("y2", y + height / 2))
+        except (TypeError, ValueError):
+            continue
+        kind = str(drawing.get("kind", ""))
+        if kind not in {"text", "rectangle", "arrow"}:
+            continue
+        drawings.append(
+            {
+                "id": str(drawing.get("id", "")),
+                "kind": kind,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "text": str(drawing.get("text", "")),
+                "font_size": font_size,
+                "color": str(drawing.get("color", "#2563eb")),
+                "opacity": max(0.0, min(1.0, opacity)),
+                "arrow_type": str(drawing.get("arrow_type", "end")),
+                "line_style": str(drawing.get("line_style", "solid")),
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+            }
+        )
+
     target_folder.parent.mkdir(parents=True, exist_ok=True)
     target_folder.write_text(
         json.dumps(
-            {"version": 3, "positions": positions, "regions": regions},
+            {
+                "version": 4,
+                "positions": positions,
+                "regions": regions,
+                "drawings": drawings,
+            },
             indent=2,
         ),
         encoding="utf-8",

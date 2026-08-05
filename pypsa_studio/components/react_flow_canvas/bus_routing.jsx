@@ -6,10 +6,21 @@ function maxSideConnectionCount(handles) {
   return Math.max(sideCounts.left, sideCounts.right, sideCounts.top, sideCounts.bottom);
 }
 
-function busSymbolLengthForHandles(handles) {
+function busMinimumLengthForHandles(handles) {
   const maxSideCount = maxSideConnectionCount(handles);
   const connectionSpan = Math.max(0, maxSideCount - 1) * BUS_CONNECTION_SPACING_PX;
-  return Math.max(BUS_MIN_HEIGHT_PX, connectionSpan + BUS_CONNECTION_PADDING_PX * 2);
+  return Math.max(
+    BUS_MIN_RESIZED_LENGTH_PX,
+    connectionSpan + BUS_CONNECTION_PADDING_PX * 2,
+  );
+}
+
+function busSymbolLengthForHandles(handles, resizedLength = 0) {
+  const requiredLength = busMinimumLengthForHandles(handles);
+  const requestedLength = Number(resizedLength);
+  return requestedLength > 0
+    ? Math.max(requiredLength, requestedLength)
+    : Math.max(BUS_MIN_HEIGHT_PX, requiredLength);
 }
 
 function safeHandleId(value) {
@@ -33,7 +44,10 @@ function isHorizontalBus(node) {
 function visualMetaForNode(node, connectionHandles = []) {
   const meta = symbolMetaForComponent(node?.component);
   if (node?.component !== "buses") return meta;
-  const busLength = busSymbolLengthForHandles(connectionHandles);
+  const busLength = busSymbolLengthForHandles(
+    connectionHandles,
+    node?.layout?.bus_symbol_length || node?.data?.layout?.bus_symbol_length,
+  );
   return isHorizontalBus(node)
     ? { width: busLength, height: meta.width }
     : { width: meta.width, height: busLength };
@@ -46,9 +60,9 @@ function defaultIconSideForComponent(component) {
   return "";
 }
 
-function shouldRotateIconForBusSide(component, busSide) {
+function iconTransformForBusSide(component, busSide) {
   const defaultSide = defaultIconSideForComponent(component);
-  return Boolean(defaultSide && busSide && defaultSide !== busSide);
+  return defaultSide && busSide && defaultSide !== busSide ? "scaleX(-1)" : "none";
 }
 
 function nodeCenter(node) {
@@ -234,7 +248,10 @@ function buildBusConnectionRouting(nodes, edges) {
     });
     const count = group.length;
     const busNodeId = group[0]?.busNodeId;
-    const busLength = busSymbolLengthForHandles(handlesByBusId[busNodeId] || []);
+    const busLength = busSymbolLengthForHandles(
+      handlesByBusId[busNodeId] || [],
+      nodeById.get(busNodeId)?.layout?.bus_symbol_length,
+    );
     const groupSpan = Math.max(0, count - 1) * BUS_CONNECTION_SPACING_PX;
     const startPosition = count === 1 ? busLength / 2 : (busLength - groupSpan) / 2;
     group.forEach((handle, index) => {
