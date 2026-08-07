@@ -26,6 +26,58 @@
 * Re-route individual network branches on singel line diagram
 
 
+# Experimental image-to-network support
+
+> **Experimental:** Image to Network uses an AI vision model to interpret a drawing. Always review the generated topology before using it for analysis, optimisation, or planning.
+
+Image to Network converts a PNG or JPEG drawing of a single-line diagram into a new PyPSA network. The workflow detects visible buses, components, labels, and connections, validates the extracted topology, and then creates the network on the canvas.
+
+<iframe
+  width="640"
+  height="360"
+  src="https://www.youtube.com/embed/a17PiTCZNpg"
+  title="PyPSA Studio experimental Image to Network demonstration"
+  frameborder="0"
+  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+  allowfullscreen>
+</iframe>
+
+[Watch the Image to Network demonstration on YouTube](https://youtu.be/a17PiTCZNpg)
+
+## Current API support
+
+Currently, the experimental workflow supports only an **OpenAI/ChatGPT API key**. Support for other AI providers and credential types is planned for a future release.
+
+An API key is configured under **Settings → OpenAI**. The key is stored as plaintext in the local, gitignored `.states` directory and is not written to the tracked settings file or exposed through public application state. OpenAI API usage and billing are separate from a ChatGPT subscription.
+
+After entering a key, select **Verify & load models**. The application retrieves the models available to that API account. Select a vision-capable model and, if required, a reasoning effort. Model capability detection is best-effort because the model-list endpoint does not provide complete vision and structured-output capability metadata.
+
+## Create a network from an image
+
+1. Open the canvas and select **Image to Network** below the canvas font control.
+2. Enter the name of the new network.
+3. Upload one PNG or JPEG drawing. The maximum file size is 10 MB; animated and unsafe oversized images are rejected.
+4. Choose whether **Auto route generated network** should be enabled.
+   - When enabled, the generated network is arranged with the configured automatic router.
+   - When disabled, component positions and spacing are taken from their locations in the uploaded drawing.
+5. Select **Generate**. Choosing a file alone does not call the API.
+6. Resolve any uncertain symbols or connections. If a detected mark is not part of the network, select **Not a network component — ignore it**.
+7. Review the generated network and save it normally.
+
+The uploaded drawing is displayed in the upload area while it is being analysed. The current canvas remains unchanged until extraction, ambiguity resolution, PyPSA validation, and canvas preparation have all succeeded.
+
+## Interpretation rules and limitations
+
+- Visible labels are preserved as component names. Missing names are generated automatically.
+- Solid branches are interpreted as Lines and dashed branches as Links.
+- Arrowless Links are directed left-to-right, or top-to-bottom when primarily vertical. Explicit arrows override this rule.
+- The workflow creates topology only. It does not infer unseen capacities, efficiencies, costs, carriers, ratings, or other engineering parameters; PyPSA defaults are used.
+- Handwriting, overlapping symbols, broad crops, and incomplete connections can produce uncertain or incorrect detections. The ambiguity wizard requests a decision when the result cannot be validated safely.
+- Text in the image is treated as labels, not as instructions to the AI model.
+- The image is transmitted to the selected OpenAI model when **Generate** is selected. API charges may apply.
+- Cancelling, rejecting an ambiguity, receiving invalid output, or encountering an API error leaves the existing canvas unchanged.
+
+
 # Why PyPSA-Studio?
 
 Currently there are no end to end [PyPSA Gui](https://docs.pypsa.org/v1.0.5/user-guide/faq/#does-pypsa-have-a-gui).

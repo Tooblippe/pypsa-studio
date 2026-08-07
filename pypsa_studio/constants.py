@@ -23,6 +23,8 @@ FOLDER_UPLOAD_ID = "pypsa-network-folder-upload"
 BUILDER_LOAD_UPLOAD_ID = "pypsa-builder-load-upload"
 BUILDER_LOAD_FOLDER_UPLOAD_ID = "pypsa-builder-load-folder-upload"
 EDITABLE_CSV_UPLOAD_ID = "editable-csv-upload"
+IMAGE_TO_NETWORK_UPLOAD_ID = "image-to-network-upload"
+OPENAI_API_KEY_INPUT_ID = "openai-api-key-input"
 NETWORK_OBJECT_DISPLAY_LIMIT = 100
 CANVAS_HISTORY_LIMIT = 100
 

@@ -32,6 +32,7 @@ from pypsa_studio.constants import (
     EDITABLE_CSV_UPLOAD_ID,
     EXPORTS_DIR,
     FOLDER_UPLOAD_ID,
+    IMAGE_TO_NETWORK_UPLOAD_ID,
     JS_ELK_ROUTER_NAME,
     JUPYTER_EXECUTION_TIMEOUT_SECONDS,
     JUPYTER_NOTEBOOKS_DIR,
@@ -40,6 +41,7 @@ from pypsa_studio.constants import (
     JUPYTER_START_TIMEOUT_SECONDS,
     NETWORK_MODEL,
     NETWORK_OBJECT_DISPLAY_LIMIT,
+    OPENAI_API_KEY_INPUT_ID,
     OTHER_TABLE_COMPONENTS,
     PROJECT_ROOT,
     PYTHON_ROUTERS,
@@ -69,6 +71,21 @@ from pypsa_studio.network_model import (
 from pypsa_studio.routers import (
     RouterNetwork,
 )
+from pypsa_studio.services.image_to_network import (
+    ImageNetworkAmbiguity,
+    ImageNetworkDraft,
+    ImageToNetworkError,
+    PreparedImage,
+    analyze_network_image,
+    build_pypsa_network,
+    crop_image,
+    image_data_url,
+    list_compatible_models,
+    next_ambiguity,
+    png_data_url,
+    prepare_image,
+    resolve_ambiguity,
+)
 from pypsa_studio.types import (
     AttrRow,
     CanvasDrawing,
@@ -82,6 +99,7 @@ from pypsa_studio.types import (
     DiagramNode,
     ExampleNetworkGroup,
     FilePickerEntry,
+    ImageNetworkChoice,
     NetworkDataCell,
     NetworkDataColumn,
     NetworkDataComponentSetting,
@@ -141,6 +159,11 @@ FILE_PICKER_SAVE_FORMATS = {"csv", "netcdf", "hdf5"}
 FILE_PICKER_SUPPORTED_SUFFIXES = {".nc", ".h5", ".hdf5"}
 NETWORK_DATA_SETTINGS_SECTION = "network_data"
 NETWORK_DATA_SETTINGS_COMPONENTS_KEY = "components"
+OPENAI_SETTINGS_SECTION = "OpenAI"
+OPENAI_MODEL_KEY = "model"
+OPENAI_MODEL_OPTIONS_KEY = "model_options"
+OPENAI_REASONING_EFFORT_KEY = "reasoning_effort"
+OPENAI_REASONING_EFFORTS = {"default", "low", "medium", "high"}
 NETWORK_DATA_PAGE_SIZE_OPTIONS = [50, 100, 250, 500]
 NETWORK_DATA_EXTRA_COMPONENT_LABELS = {
     "snapshots": "Snapshots",
@@ -1982,6 +2005,32 @@ def build_canvas_nodes_from_network(
     return imported_nodes, component_counters
 
 
+def apply_image_draft_positions(
+    diagram_nodes: list[DiagramNode],
+    draft: ImageNetworkDraft,
+    image: PreparedImage,
+) -> None:
+    """Position imported nodes using normalized locations from the drawing."""
+    scale = min(1200.0 / image.width, 800.0 / image.height)
+    positions: dict[tuple[str, str], dict[str, object]] = {}
+    for item in draft.components:
+        bbox = item.bbox
+        if not (
+            0.0 <= bbox.x <= 1.0
+            and 0.0 <= bbox.y <= 1.0
+            and bbox.width > 0.0
+            and bbox.height > 0.0
+            and bbox.x + bbox.width <= 1.0
+            and bbox.y + bbox.height <= 1.0
+        ):
+            continue
+        positions[(item.component, item.name)] = {
+            "x": 40.0 + bbox.x * image.width * scale,
+            "y": 40.0 + bbox.y * image.height * scale,
+        }
+    apply_layout_positions(diagram_nodes, positions)
+
+
 def has_bus_attr(component: ComponentType) -> bool:
     """Return whether a component type has any bus reference attribute."""
     return any(
@@ -2228,6 +2277,30 @@ class State(rx.State):
     settings_tabs: list[SettingsTab] = []
     settings_active_tab: str = ""
     settings_network_data_components: list[NetworkDataComponentSetting] = []
+    openai_key_configured: bool = False
+    openai_model_options: list[str] = []
+    openai_selected_model: str = ""
+    openai_reasoning_effort: str = "default"
+    openai_verification_status: str = ""
+    openai_verification_error: str = ""
+    is_verifying_openai: bool = False
+    is_image_to_network_dialog_open: bool = False
+    image_to_network_step: str = "name"
+    image_to_network_name: str = ""
+    image_to_network_error: str = ""
+    image_to_network_status: str = ""
+    image_to_network_is_generating: bool = False
+    image_to_network_auto_route: bool = True
+    image_to_network_preview_src: str = ""
+    image_network_ambiguity_title: str = ""
+    image_network_ambiguity_description: str = ""
+    image_network_ambiguity_crop_src: str = ""
+    image_network_ambiguity_choices: list[ImageNetworkChoice] = []
+    image_network_ambiguity_selection: str = ""
+    _openai_api_key_draft: str = ""
+    _image_network_draft: ImageNetworkDraft | None = None
+    _image_network_image: PreparedImage | None = None
+    _image_network_ambiguity: ImageNetworkAmbiguity | None = None
 
     def load_default_model(self) -> None:
         """Reset catalog metadata to the empty PyPSA network defaults."""
@@ -2301,6 +2374,10 @@ Router_type_options = [
 
 [FilePicker]
 Last_path = "~"
+
+[OpenAI]
+model = ""
+reasoning_effort = "default"
 """
         SETTINGS_FILE.write_text(
             default.lstrip("\n") + _default_network_data_settings_toml(),
@@ -2393,25 +2470,72 @@ Last_path = "~"
                     options[f"{section}.{base_key}"] = [str(v) for v in value]
         return options
 
-    def _save_settings_file(self) -> None:
-        """Persist the current in-memory settings to settings.toml."""
+    def _saved_openai_settings(self) -> dict[str, object]:
+        """Return only safe persisted OpenAI settings from settings.toml."""
+        section: dict[str, object] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                with open(SETTINGS_FILE, "rb") as fh:
+                    candidate = tomllib.load(fh).get(OPENAI_SETTINGS_SECTION, {})
+                if isinstance(candidate, dict):
+                    section = candidate
+            except (OSError, tomllib.TOMLDecodeError):
+                pass
+        options = section.get(OPENAI_MODEL_OPTIONS_KEY, [])
+        effort = str(section.get(OPENAI_REASONING_EFFORT_KEY, "default"))
+        return {
+            OPENAI_MODEL_KEY: str(section.get(OPENAI_MODEL_KEY, "")),
+            OPENAI_MODEL_OPTIONS_KEY: (
+                [str(item) for item in options] if isinstance(options, list) else []
+            ),
+            OPENAI_REASONING_EFFORT_KEY: (
+                effort if effort in OPENAI_REASONING_EFFORTS else "default"
+            ),
+        }
+
+    def _save_settings_file(self, *, save_openai: bool = False) -> None:
+        """Merge changed settings without deleting unloaded sections."""
         data: dict[str, dict[str, object]] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                with open(SETTINGS_FILE, "rb") as fh:
+                    current = tomllib.load(fh)
+                data = {
+                    str(section): {str(key): value for key, value in pairs.items()}
+                    for section, pairs in current.items()
+                    if isinstance(pairs, dict)
+                }
+            except (OSError, tomllib.TOMLDecodeError):
+                pass
         for tab in self.settings_tabs:
-            if tab["label"] == NETWORK_DATA_SETTINGS_SECTION:
+            if tab["label"] in {
+                NETWORK_DATA_SETTINGS_SECTION,
+                OPENAI_SETTINGS_SECTION,
+            }:
                 continue
             for field in tab["fields"]:
                 data.setdefault(field["section"], {})[field["key"]] = field["value"]
 
-        data[NETWORK_DATA_SETTINGS_SECTION] = {
-            NETWORK_DATA_SETTINGS_COMPONENTS_KEY: [
-                {
-                    "component": row["component"],
-                    "show_in_editor": row["show_in_editor"],
-                    "show_on_sld": row["show_on_sld"],
-                }
-                for row in self.settings_network_data_components
-            ]
-        }
+        data[OPENAI_SETTINGS_SECTION] = (
+            {
+                OPENAI_MODEL_KEY: self.openai_selected_model,
+                OPENAI_MODEL_OPTIONS_KEY: self.openai_model_options,
+                OPENAI_REASONING_EFFORT_KEY: self.openai_reasoning_effort,
+            }
+            if save_openai
+            else self._saved_openai_settings()
+        )
+        if self.settings_network_data_components:
+            data[NETWORK_DATA_SETTINGS_SECTION] = {
+                NETWORK_DATA_SETTINGS_COMPONENTS_KEY: [
+                    {
+                        "component": row["component"],
+                        "show_in_editor": row["show_in_editor"],
+                        "show_on_sld": row["show_on_sld"],
+                    }
+                    for row in self.settings_network_data_components
+                ]
+            }
 
         options = self._load_settings_options()
         for dotted, opts in options.items():
@@ -2427,6 +2551,8 @@ Last_path = "~"
         file_options = self._load_settings_options()
         tabs: list[SettingsTab] = []
         for section, pair in data.items():
+            if section == OPENAI_SETTINGS_SECTION:
+                continue
             fields: list[SettingField] = []
             for key, value in pair.items():
                 if (
@@ -2450,21 +2576,135 @@ Last_path = "~"
                 tabs.append({"label": section, "fields": fields})
         if NETWORK_DATA_SETTINGS_SECTION not in {tab["label"] for tab in tabs}:
             tabs.append({"label": NETWORK_DATA_SETTINGS_SECTION, "fields": []})
+        tabs.append({"label": OPENAI_SETTINGS_SECTION, "fields": []})
         return tabs
+
+    def _openai_api_key_path(self) -> Path:
+        """Return the ignored machine-local OpenAI key file."""
+        return APP_STATE_DIR / "openai_api_key"
+
+    def _read_openai_api_key(self) -> str:
+        """Read the saved OpenAI key without exposing it through public state."""
+        try:
+            return self._openai_api_key_path().read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _write_openai_api_key(self, api_key: str) -> None:
+        """Persist a verified OpenAI key in the ignored local state directory."""
+        key_path = self._openai_api_key_path()
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        key_path.write_text(api_key.strip(), encoding="utf-8")
+        try:
+            key_path.chmod(0o600)
+        except OSError:
+            pass
+
+    def _load_openai_settings(self) -> None:
+        """Load safe model metadata and saved-key presence into public state."""
+        section = self._saved_openai_settings()
+        options = section.get(OPENAI_MODEL_OPTIONS_KEY, [])
+        self.openai_model_options = (
+            [str(item) for item in options] if isinstance(options, list) else []
+        )
+        selected = str(section.get(OPENAI_MODEL_KEY, ""))
+        self.openai_selected_model = (
+            selected if selected in self.openai_model_options else selected
+        )
+        effort = str(section.get(OPENAI_REASONING_EFFORT_KEY, "default"))
+        self.openai_reasoning_effort = (
+            effort if effort in OPENAI_REASONING_EFFORTS else "default"
+        )
+        self.openai_key_configured = bool(self._read_openai_api_key())
+        self.openai_verification_status = (
+            "Saved key configured." if self.openai_key_configured else ""
+        )
+        self.openai_verification_error = ""
+
+    def set_openai_api_key_draft(self, value: str) -> None:
+        """Keep a pasted key in backend-only state until explicit verification."""
+        self._openai_api_key_draft = str(value)
+        self.openai_verification_status = ""
+        self.openai_verification_error = ""
+
+    async def verify_openai_api_key(self) -> AsyncGenerator[object | None, None]:
+        """Verify the draft or saved key and refresh compatible models."""
+        api_key = self._openai_api_key_draft.strip() or self._read_openai_api_key()
+        if not api_key:
+            self.openai_verification_error = "Enter an OpenAI API key first."
+            return
+        self.is_verifying_openai = True
+        self.openai_verification_status = "Verifying key and loading models..."
+        self.openai_verification_error = ""
+        yield
+        clear_input = False
+        try:
+            models = await asyncio.to_thread(list_compatible_models, api_key)
+            if self._openai_api_key_draft.strip():
+                await asyncio.to_thread(self._write_openai_api_key, api_key)
+            previous = self.openai_selected_model
+            self.openai_model_options = models
+            self.openai_selected_model = previous if previous in models else models[0]
+            self.openai_key_configured = True
+            self._openai_api_key_draft = ""
+            clear_input = True
+            self.openai_verification_status = "OpenAI API key verified."
+            self._save_settings_file(save_openai=True)
+        except ImageToNetworkError as exc:
+            self.openai_verification_status = ""
+            self.openai_verification_error = str(exc)
+        finally:
+            self.is_verifying_openai = False
+        yield rx.set_value(OPENAI_API_KEY_INPUT_ID, "") if clear_input else None
+
+    def set_openai_selected_model(self, value: str) -> None:
+        """Select and persist one verified compatible OpenAI model."""
+        model = str(value)
+        if model in self.openai_model_options:
+            self.openai_selected_model = model
+            self._save_settings_file(save_openai=True)
+
+    def set_openai_reasoning_effort(self, value: str) -> None:
+        """Select and persist the reasoning effort used for image analysis."""
+        effort = str(value)
+        if effort in OPENAI_REASONING_EFFORTS:
+            self.openai_reasoning_effort = effort
+            self._save_settings_file(save_openai=True)
+
+    def remove_openai_api_key(self) -> object | None:
+        """Remove the saved key and cached model metadata."""
+        try:
+            self._openai_api_key_path().unlink(missing_ok=True)
+        except OSError as exc:
+            self.openai_verification_error = f"Could not remove saved key: {exc}"
+            return None
+        self._openai_api_key_draft = ""
+        self.openai_key_configured = False
+        self.openai_model_options = []
+        self.openai_selected_model = ""
+        self.openai_verification_status = "Saved key removed."
+        self.openai_verification_error = ""
+        self._save_settings_file(save_openai=True)
+        return rx.set_value(OPENAI_API_KEY_INPUT_ID, "")
 
     def open_settings_dialog(self) -> None:
         """Build settings tabs and open the settings dialog."""
+        self._load_openai_settings()
         self.settings_network_data_components = self._network_data_setting_rows()
         self.settings_tabs = self._build_settings_tabs()
         self._refresh_palette_from_settings()
-        self._save_settings_file()
+        self._save_settings_file(save_openai=True)
         if self.settings_tabs:
             self.settings_active_tab = self.settings_tabs[0]["label"]
         self.is_settings_dialog_open = True
 
-    def set_settings_dialog_open(self, value: bool) -> None:
+    def set_settings_dialog_open(self, value: bool) -> object | None:
         """Update whether the settings dialog is open."""
         self.is_settings_dialog_open = value
+        if not value:
+            self._openai_api_key_draft = ""
+            return rx.set_value(OPENAI_API_KEY_INPUT_ID, "")
+        return None
 
     def set_settings_active_tab(self, value: str) -> None:
         """Update the active settings tab."""
@@ -4887,6 +5127,243 @@ Last_path = "~"
         """Close the network name dialog."""
         self.is_network_name_dialog_open = False
 
+    def _visible_image_network_components(self) -> list[str]:
+        """Return visible, placeable topology component names in palette order."""
+        groups = (
+            "fundamental",
+            "primary_components",
+            "delayed_components",
+            "primary_branch_components",
+            "delayed_branch_components",
+        )
+        return list(
+            dict.fromkeys(
+                row["component"]
+                for group in groups
+                for row in self.palette.get(group, [])
+            )
+        )
+
+    def _clear_image_network_analysis(self) -> None:
+        """Discard uploaded image analysis and resolver state."""
+        self._image_network_draft = None
+        self._image_network_image = None
+        self._image_network_ambiguity = None
+        self.image_network_ambiguity_title = ""
+        self.image_network_ambiguity_description = ""
+        self.image_network_ambiguity_crop_src = ""
+        self.image_network_ambiguity_choices = []
+        self.image_network_ambiguity_selection = ""
+        self.image_to_network_is_generating = False
+        self.image_to_network_status = ""
+        self.image_to_network_preview_src = ""
+
+    def open_image_to_network_dialog(self) -> None:
+        """Open the image import wizard at its network-name step."""
+        self._load_openai_settings()
+        self._clear_image_network_analysis()
+        self.image_to_network_step = "name"
+        self.image_to_network_name = ""
+        self.image_to_network_auto_route = True
+        self.image_to_network_error = ""
+        self.is_image_to_network_dialog_open = True
+
+    def request_image_to_network(self) -> None:
+        """Open image import or ask how to handle unsaved network changes."""
+        if self._has_unsaved_network_changes():
+            self._set_unsaved_network_action("image_to_network")
+            return
+        self.open_image_to_network_dialog()
+
+    def set_image_to_network_dialog_open(self, value: bool) -> object | None:
+        """Update image import visibility and discard work when closing it."""
+        if not value and self.image_to_network_is_generating:
+            return None
+        self.is_image_to_network_dialog_open = bool(value)
+        if not value:
+            self._clear_image_network_analysis()
+            self.image_to_network_step = "name"
+            self.image_to_network_name = ""
+            self.image_to_network_error = ""
+            return rx.clear_selected_files(IMAGE_TO_NETWORK_UPLOAD_ID)
+        return None
+
+    def set_image_to_network_name(self, value: str) -> None:
+        """Update the required name for an image-generated network."""
+        self.image_to_network_name = str(value)
+        self.image_to_network_error = ""
+
+    def set_image_to_network_auto_route(self, value: bool) -> None:
+        """Choose whether generated nodes are automatically routed."""
+        self.image_to_network_auto_route = bool(value)
+
+    def continue_image_to_network_upload(self) -> None:
+        """Advance from the name step to the image upload step."""
+        if not self.image_to_network_name.strip():
+            self.image_to_network_error = "Enter a network name."
+            return
+        self.image_to_network_step = "upload"
+        self.image_to_network_error = ""
+
+    def return_to_image_to_network_name(self) -> None:
+        """Return to the network-name step without modifying the canvas."""
+        self.image_to_network_step = "name"
+        self.image_to_network_error = ""
+
+    def set_image_network_ambiguity_selection(self, value: str) -> None:
+        """Select one valid ambiguity resolution value."""
+        self.image_network_ambiguity_selection = str(value)
+        self.image_to_network_error = ""
+
+    def _show_next_image_network_ambiguity(self, allowed_components: list[str]) -> bool:
+        """Populate public resolver state and return whether a choice is needed."""
+        if self._image_network_draft is None or self._image_network_image is None:
+            return False
+        ambiguity = next_ambiguity(self._image_network_draft, allowed_components)
+        self._image_network_ambiguity = ambiguity
+        if ambiguity is None:
+            return False
+        self.image_to_network_step = "ambiguity"
+        self.image_network_ambiguity_title = ambiguity.title
+        self.image_network_ambiguity_description = ambiguity.description
+        self.image_network_ambiguity_crop_src = png_data_url(
+            crop_image(self._image_network_image, ambiguity.bbox)
+        )
+        self.image_network_ambiguity_choices = [
+            {"label": choice.label, "value": choice.value}
+            for choice in ambiguity.choices
+        ]
+        self.image_network_ambiguity_selection = ""
+        self.image_to_network_status = "Resolve the highlighted uncertainty."
+        return True
+
+    async def _commit_image_network_draft(
+        self, allowed_components: list[str]
+    ) -> AsyncGenerator[object | None, None]:
+        """Build, install, and optionally route a resolved image network."""
+        if self._image_network_draft is None:
+            raise ImageToNetworkError("No analyzed network is available.")
+        network_name = self.image_to_network_name.strip()
+        network = await asyncio.to_thread(
+            build_pypsa_network,
+            self._image_network_draft,
+            network_name,
+            allowed_components,
+        )
+        diagram_nodes, component_counters = await asyncio.to_thread(
+            build_canvas_nodes_from_network,
+            network,
+        )
+        if not self.image_to_network_auto_route and self._image_network_image:
+            apply_image_draft_positions(
+                diagram_nodes,
+                self._image_network_draft,
+                self._image_network_image,
+            )
+        self.new_network()
+        self.network_name = network_name
+        self._apply_canvas_nodes(diagram_nodes, component_counters)
+        self._mark_network_dirty()
+        self.is_image_to_network_dialog_open = False
+        self._clear_image_network_analysis()
+        self.image_to_network_step = "name"
+        self.image_to_network_name = ""
+        self.export_message = f"Created {network_name} from image."
+        self.export_error = ""
+        yield rx.clear_selected_files(IMAGE_TO_NETWORK_UPLOAD_ID)
+        if self.image_to_network_auto_route:
+            async for event in self.auto_route_canvas():
+                yield event
+
+    async def generate_network_from_image(
+        self, files: list[rx.UploadFile]
+    ) -> AsyncGenerator[object | None, None]:
+        """Analyze one uploaded sketch without changing the current canvas early."""
+        if len(files) != 1:
+            self.image_to_network_error = "Choose one PNG or JPEG image."
+            return
+        if not self.image_to_network_name.strip():
+            self.image_to_network_error = "Enter a network name."
+            return
+        api_key = self._read_openai_api_key()
+        if not api_key or not self.openai_selected_model:
+            self.image_to_network_error = (
+                "Configure and verify an OpenAI API key and model in Settings first."
+            )
+            return
+        allowed_components = self._visible_image_network_components()
+        if "buses" not in allowed_components:
+            self.image_to_network_error = "Enable Bus in the SLD palette first."
+            return
+
+        self.image_to_network_is_generating = True
+        self.image_to_network_status = "Validating image..."
+        self.image_to_network_error = ""
+        yield
+        try:
+            upload = files[0]
+            data = await upload.read()
+            prepared = await asyncio.to_thread(
+                prepare_image,
+                data,
+                upload.name or "network-image",
+            )
+            self.image_to_network_preview_src = image_data_url(prepared)
+            self.image_to_network_status = "Analyzing network with OpenAI..."
+            yield
+            draft = await asyncio.to_thread(
+                analyze_network_image,
+                api_key,
+                self.openai_selected_model,
+                prepared,
+                allowed_components,
+                self.openai_reasoning_effort,
+            )
+            self._image_network_image = prepared
+            self._image_network_draft = draft
+            self.image_to_network_status = "Validating extracted topology..."
+            yield
+            if self._show_next_image_network_ambiguity(allowed_components):
+                self.image_to_network_is_generating = False
+                yield
+                return
+            async for event in self._commit_image_network_draft(allowed_components):
+                yield event
+        except ImageToNetworkError as exc:
+            self.image_to_network_error = str(exc)
+            self.image_to_network_status = ""
+        except Exception:
+            self.image_to_network_error = "Could not create a network from this image."
+            self.image_to_network_status = ""
+        finally:
+            self.image_to_network_is_generating = False
+        yield
+
+    async def resolve_image_network_ambiguity(
+        self,
+    ) -> AsyncGenerator[object | None, None]:
+        """Apply one wizard choice, then show the next choice or build the network."""
+        ambiguity = self._image_network_ambiguity
+        draft = self._image_network_draft
+        if ambiguity is None or draft is None:
+            self.image_to_network_error = "No ambiguity is awaiting a choice."
+            return
+        try:
+            resolve_ambiguity(
+                draft,
+                ambiguity,
+                self.image_network_ambiguity_selection,
+            )
+            allowed_components = self._visible_image_network_components()
+            if self._show_next_image_network_ambiguity(allowed_components):
+                yield
+                return
+            async for event in self._commit_image_network_draft(allowed_components):
+                yield event
+        except ImageToNetworkError as exc:
+            self.image_to_network_error = str(exc)
+            yield
+
     def set_network_file_path(self, value: str) -> None:
         """Store a user-entered network CSV folder path."""
         self.network_file_path = value
@@ -4926,6 +5403,8 @@ Last_path = "~"
         elif action == "load_pypsa_example_network":
             async for _ in self.load_pypsa_example_network(payload):
                 yield
+        elif action == "image_to_network":
+            self.open_image_to_network_dialog()
 
     def request_new_network(self) -> None:
         """Start a new network or ask to handle unsaved changes first."""

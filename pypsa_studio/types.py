@@ -267,3 +267,8 @@ class SettingField(TypedDict):
 class SettingsTab(TypedDict):
     label: str
     fields: list[SettingField]
+
+
+class ImageNetworkChoice(TypedDict):
+    label: str
+    value: str
