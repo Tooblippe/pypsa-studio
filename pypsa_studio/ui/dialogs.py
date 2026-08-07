@@ -2,11 +2,16 @@
 
 import reflex as rx
 
-from pypsa_studio.constants import EDITABLE_CSV_UPLOAD_ID
+from pypsa_studio.constants import (
+    EDITABLE_CSV_UPLOAD_ID,
+    IMAGE_TO_NETWORK_UPLOAD_ID,
+    OPENAI_API_KEY_INPUT_ID,
+)
 from pypsa_studio.state import State
 from pypsa_studio.types import (
     CarrierVisibilityRow,
     FilePickerEntry,
+    ImageNetworkChoice,
     NetworkDataCell,
     NetworkDataColumn,
     NetworkDataComponentSetting,
@@ -729,6 +734,235 @@ def network_data_header_cell(column: rx.Var[NetworkDataColumn]) -> rx.Component:
         ),
         padding="4px 6px",
         white_space="nowrap",
+    )
+
+
+def image_network_choice_item(choice: rx.Var[ImageNetworkChoice]) -> rx.Component:
+    """Render one ambiguity resolver choice."""
+    return rx.select.item(choice["label"], value=choice["value"])
+
+
+def image_to_network_error() -> rx.Component:
+    """Render the current image import error when present."""
+    return rx.cond(
+        State.image_to_network_error != "",
+        rx.callout(
+            State.image_to_network_error,
+            icon="triangle-alert",
+            color_scheme="red",
+            size="1",
+        ),
+    )
+
+
+def image_to_network_name_step() -> rx.Component:
+    """Render the network-name step of image import."""
+    return rx.vstack(
+        rx.dialog.description(
+            "Name the new network before choosing its drawing.",
+            size="2",
+            color_scheme="gray",
+        ),
+        rx.input(
+            value=State.image_to_network_name,
+            on_change=State.set_image_to_network_name,
+            placeholder="Network name",
+            width="100%",
+        ),
+        image_to_network_error(),
+        rx.flex(
+            rx.dialog.close(rx.button("Cancel", variant="soft")),
+            rx.button("Next", on_click=State.continue_image_to_network_upload),
+            spacing="2",
+            justify="end",
+            width="100%",
+        ),
+        spacing="3",
+        align="stretch",
+    )
+
+
+def image_to_network_upload_step() -> rx.Component:
+    """Render the image upload and explicit generation step."""
+    return rx.vstack(
+        rx.dialog.description(
+            "Upload one PNG or JPEG sketch, up to 10 MB. Generation uses your OpenAI API account.",
+            size="2",
+            color_scheme="gray",
+        ),
+        rx.callout(
+            rx.cond(
+                State.openai_key_configured & (State.openai_selected_model != ""),
+                "Using model: " + State.openai_selected_model,
+                "Configure and verify an OpenAI API key and model in Settings first.",
+            ),
+            icon="info",
+            size="1",
+        ),
+        rx.checkbox(
+            "Auto route generated network",
+            checked=State.image_to_network_auto_route,
+            on_change=State.set_image_to_network_auto_route,
+            disabled=State.image_to_network_is_generating,
+            size="2",
+        ),
+        rx.cond(
+            State.image_to_network_is_generating
+            & (State.image_to_network_preview_src != ""),
+            rx.box(
+                rx.image(
+                    src=State.image_to_network_preview_src,
+                    alt="Network drawing being analyzed",
+                    width="100%",
+                    height="100%",
+                    max_height="320px",
+                    object_fit="contain",
+                ),
+                border="1px solid var(--gray-6)",
+                border_radius="8px",
+                padding="8px",
+                width="100%",
+                display="flex",
+                justify_content="center",
+            ),
+            rx.upload(
+                rx.vstack(
+                    rx.icon("image-up", size=24),
+                    rx.text("Drop a network drawing here, or click to choose."),
+                    rx.text(rx.selected_files(IMAGE_TO_NETWORK_UPLOAD_ID), size="2"),
+                    spacing="2",
+                    align="center",
+                ),
+                id=IMAGE_TO_NETWORK_UPLOAD_ID,
+                max_files=1,
+                max_size=10 * 1024 * 1024,
+                multiple=False,
+                accept={"image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"]},
+                border="1px dashed var(--gray-7)",
+                border_radius="8px",
+                padding="24px",
+                width="100%",
+            ),
+        ),
+        rx.cond(
+            State.image_to_network_status != "",
+            rx.hstack(
+                rx.spinner(size="1"),
+                rx.text(State.image_to_network_status, size="2"),
+                spacing="2",
+            ),
+        ),
+        image_to_network_error(),
+        rx.flex(
+            rx.button(
+                "Back",
+                variant="soft",
+                on_click=[
+                    State.return_to_image_to_network_name,
+                    rx.clear_selected_files(IMAGE_TO_NETWORK_UPLOAD_ID),
+                ],
+                disabled=State.image_to_network_is_generating,
+            ),
+            rx.spacer(),
+            rx.dialog.close(
+                rx.button(
+                    "Cancel",
+                    variant="soft",
+                    on_click=rx.clear_selected_files(IMAGE_TO_NETWORK_UPLOAD_ID),
+                    disabled=State.image_to_network_is_generating,
+                )
+            ),
+            rx.button(
+                rx.cond(
+                    State.image_to_network_is_generating,
+                    "Generating...",
+                    "Generate",
+                ),
+                on_click=State.generate_network_from_image(
+                    rx.upload_files(upload_id=IMAGE_TO_NETWORK_UPLOAD_ID)
+                ),
+                disabled=State.image_to_network_is_generating,
+            ),
+            spacing="2",
+            align="center",
+            width="100%",
+        ),
+        spacing="3",
+        align="stretch",
+    )
+
+
+def image_to_network_ambiguity_step() -> rx.Component:
+    """Render one cropped ambiguity and its valid choices."""
+    return rx.vstack(
+        rx.dialog.description(
+            State.image_network_ambiguity_description,
+            size="2",
+            color_scheme="gray",
+        ),
+        rx.image(
+            src=State.image_network_ambiguity_crop_src,
+            alt="Ambiguous network drawing region",
+            max_height="300px",
+            max_width="100%",
+            object_fit="contain",
+            border="1px solid var(--gray-6)",
+            border_radius="8px",
+            align_self="center",
+        ),
+        rx.select.root(
+            rx.select.trigger(placeholder="Choose a value", width="100%"),
+            rx.select.content(
+                rx.foreach(
+                    State.image_network_ambiguity_choices,
+                    image_network_choice_item,
+                )
+            ),
+            value=State.image_network_ambiguity_selection,
+            on_change=State.set_image_network_ambiguity_selection,
+            width="100%",
+        ),
+        image_to_network_error(),
+        rx.flex(
+            rx.dialog.close(rx.button("Cancel", variant="soft")),
+            rx.button(
+                "Resolve",
+                on_click=State.resolve_image_network_ambiguity,
+                disabled=State.image_network_ambiguity_selection == "",
+            ),
+            spacing="2",
+            justify="end",
+            width="100%",
+        ),
+        spacing="3",
+        align="stretch",
+    )
+
+
+def image_to_network_dialog() -> rx.Component:
+    """Render the two-step image import and ambiguity resolver wizard."""
+    return rx.dialog.root(
+        rx.dialog.content(
+            rx.dialog.title(
+                rx.cond(
+                    State.image_to_network_step == "ambiguity",
+                    State.image_network_ambiguity_title,
+                    "Image to Network",
+                )
+            ),
+            rx.cond(
+                State.image_to_network_step == "name",
+                image_to_network_name_step(),
+                rx.cond(
+                    State.image_to_network_step == "upload",
+                    image_to_network_upload_step(),
+                    image_to_network_ambiguity_step(),
+                ),
+            ),
+            max_width="620px",
+        ),
+        open=State.is_image_to_network_dialog_open,
+        on_open_change=State.set_image_to_network_dialog_open,
     )
 
 
@@ -2230,22 +2464,128 @@ def network_data_settings_table() -> rx.Component:
     )
 
 
+def openai_model_item(model: rx.Var[str]) -> rx.Component:
+    """Render one compatible OpenAI model option."""
+    return rx.select.item(model, value=model)
+
+
+def openai_settings_panel() -> rx.Component:
+    """Render server-side OpenAI key verification and model settings."""
+    return rx.card(
+        rx.vstack(
+            rx.heading("OpenAI API", size="4"),
+            rx.text(
+                "The key is stored as plaintext in the local, gitignored .states directory. OpenAI API billing is separate from ChatGPT subscriptions.",
+                size="2",
+                color_scheme="gray",
+            ),
+            rx.input(
+                type="password",
+                id=OPENAI_API_KEY_INPUT_ID,
+                default_value="",
+                placeholder=rx.cond(
+                    State.openai_key_configured,
+                    "Saved key configured — enter a replacement",
+                    "Paste OpenAI API key",
+                ),
+                on_change=State.set_openai_api_key_draft,
+                auto_complete=False,
+                width="100%",
+            ),
+            rx.hstack(
+                rx.button(
+                    rx.cond(
+                        State.is_verifying_openai,
+                        "Verifying...",
+                        "Verify & load models",
+                    ),
+                    on_click=State.verify_openai_api_key,
+                    disabled=State.is_verifying_openai,
+                ),
+                rx.button(
+                    "Remove saved key",
+                    variant="soft",
+                    color_scheme="red",
+                    on_click=State.remove_openai_api_key,
+                    disabled=~State.openai_key_configured,
+                ),
+                spacing="2",
+                wrap="wrap",
+            ),
+            rx.cond(
+                State.openai_verification_status != "",
+                rx.callout(
+                    State.openai_verification_status,
+                    icon="circle-check",
+                    color_scheme="green",
+                    size="1",
+                ),
+            ),
+            rx.cond(
+                State.openai_verification_error != "",
+                rx.callout(
+                    State.openai_verification_error,
+                    icon="triangle-alert",
+                    color_scheme="red",
+                    size="1",
+                ),
+            ),
+            rx.text("Vision model", size="2", weight="medium"),
+            rx.select.root(
+                rx.select.trigger(
+                    placeholder="Verify key to load models", width="100%"
+                ),
+                rx.select.content(
+                    rx.foreach(State.openai_model_options, openai_model_item)
+                ),
+                value=State.openai_selected_model,
+                on_change=State.set_openai_selected_model,
+                disabled=State.openai_model_options.length() == 0,
+                width="100%",
+            ),
+            rx.text("Reasoning effort", size="2", weight="medium"),
+            rx.select.root(
+                rx.select.trigger(width="100%"),
+                rx.select.content(
+                    rx.select.item("Model default", value="default"),
+                    rx.select.item("Low", value="low"),
+                    rx.select.item("Medium", value="medium"),
+                    rx.select.item("High", value="high"),
+                ),
+                value=State.openai_reasoning_effort,
+                on_change=State.set_openai_reasoning_effort,
+                width="100%",
+            ),
+            spacing="4",
+            align="stretch",
+            padding="12px",
+        ),
+        size="2",
+        height="100%",
+        overflow_y="auto",
+    )
+
+
 def settings_tab_content(tab: rx.Var[SettingsTab]) -> rx.Component:
     """Render one settings tab content panel wrapped in a card."""
     return rx.tabs.content(
         rx.cond(
-            tab["label"] == "network_data",
-            network_data_settings_table(),
-            rx.card(
-                rx.vstack(
-                    rx.foreach(tab["fields"], settings_field_row),
-                    spacing="4",
-                    align="stretch",
-                    padding="12px",
+            tab["label"] == "OpenAI",
+            openai_settings_panel(),
+            rx.cond(
+                tab["label"] == "network_data",
+                network_data_settings_table(),
+                rx.card(
+                    rx.vstack(
+                        rx.foreach(tab["fields"], settings_field_row),
+                        spacing="4",
+                        align="stretch",
+                        padding="12px",
+                    ),
+                    size="2",
+                    height="100%",
+                    overflow_y="auto",
                 ),
-                size="2",
-                height="100%",
-                overflow_y="auto",
             ),
         ),
         value=tab["label"],

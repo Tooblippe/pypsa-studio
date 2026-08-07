@@ -20,6 +20,7 @@
 * All component parameters exposed
 * Time series parameters exposed and editapypble (needs attention)
 * Re-route individual network branches on singel line diagram
+* Experimental image-to-network conversion from PNG and JPEG drawings
 
 # Quick start
 

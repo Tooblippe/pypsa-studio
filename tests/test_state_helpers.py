@@ -5,9 +5,16 @@ from typing import Any
 
 import pandas as pd
 import pypsa
+import pytest
 
 import pypsa_studio.state as st
 from pypsa_studio.routers.builtin import GridRouter
+from pypsa_studio.services.image_to_network import (
+    BoundingBox,
+    BusAssignment,
+    ExtractedComponent,
+    ImageNetworkDraft,
+)
 
 
 def make_state(tmp_path: Path, monkeypatch) -> st.State:
@@ -103,6 +110,127 @@ def test_file_picker_and_settings_helpers(tmp_path: Path, monkeypatch) -> None:
     assert st.read_last_network_folder() == tmp_path / "folder"
     st.write_file_picker_last_path(tmp_path)
     assert st.read_file_picker_last_path() == tmp_path
+
+
+def test_openai_key_and_model_cache_are_saved_safely(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Keep the key private and preserve model metadata on generic saves."""
+    state = make_state(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        st,
+        "list_compatible_models",
+        lambda _key: ["gpt-5.4", "gpt-4o"],
+    )
+    state.open_settings_dialog()
+    state.set_openai_api_key_draft("secret-api-key")
+
+    asyncio.run(drain_async_generator(state.verify_openai_api_key()))
+
+    settings_text = st.SETTINGS_FILE.read_text(encoding="utf-8")
+    assert state.openai_key_configured
+    assert state.openai_selected_model == "gpt-5.4"
+    state.settings_tabs = []
+    state.settings_network_data_components = []
+    state.set_openai_reasoning_effort("high")
+    assert state.openai_reasoning_effort == "high"
+    assert (st.APP_STATE_DIR / "openai_api_key").read_text(encoding="utf-8") == (
+        "secret-api-key"
+    )
+    assert "secret-api-key" not in settings_text
+    persisted_settings = st.SETTINGS_FILE.read_text(encoding="utf-8")
+    assert 'reasoning_effort = "high"' in persisted_settings
+    assert "[Theme]" in persisted_settings
+    assert "[Canvas]" in persisted_settings
+    assert "[FilePicker]" in persisted_settings
+    assert "secret-api-key" not in repr(state.dict())
+
+    state.openai_model_options = []
+    state.openai_selected_model = ""
+    state.openai_reasoning_effort = "default"
+    state._save_settings_file()
+    state._load_openai_settings()
+
+    assert state.openai_model_options == ["gpt-5.4", "gpt-4o"]
+    assert state.openai_selected_model == "gpt-5.4"
+    assert state.openai_reasoning_effort == "high"
+
+    state.remove_openai_api_key()
+    assert not (st.APP_STATE_DIR / "openai_api_key").exists()
+    assert not state.openai_key_configured
+
+
+def test_image_to_network_state_flow_is_atomic(tmp_path: Path, monkeypatch) -> None:
+    """Keep the old canvas through analysis, then replace and route a valid draft."""
+    state = make_state(tmp_path, monkeypatch)
+    state.add_component_to_canvas("buses")
+    old_nodes = list(state.diagram_nodes)
+    state._mark_network_dirty()
+    state.request_image_to_network()
+    assert state.unsaved_network_action == "image_to_network"
+    asyncio.run(drain_async_generator(state.ignore_unsaved_network_changes_and_open()))
+    assert state.is_image_to_network_dialog_open
+
+    state.set_image_to_network_name("Drawn Network")
+    state.continue_image_to_network_upload()
+    key_path = st.APP_STATE_DIR / "openai_api_key"
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.write_text("secret", encoding="utf-8")
+    state.openai_key_configured = True
+    state.openai_selected_model = "gpt-5.4"
+    state.set_image_to_network_auto_route(False)
+    draft = ImageNetworkDraft(
+        [
+            ExtractedComponent(
+                "b1",
+                "buses",
+                "B-1",
+                bbox=BoundingBox(0.1, 0.2, 0.1, 0.5),
+            ),
+            ExtractedComponent(
+                "g1",
+                "generators",
+                "",
+                bbox=BoundingBox(0.6, 0.3, 0.2, 0.2),
+                bus_assignments=[BusAssignment("bus", "b1")],
+            ),
+        ]
+    )
+
+    def fake_analyze(*_args: object) -> ImageNetworkDraft:
+        """Return a deterministic valid draft without calling OpenAI."""
+        assert state.diagram_nodes == old_nodes
+        assert state.image_to_network_preview_src.startswith("data:image/png;base64,")
+        return draft
+
+    class FakeUpload:
+        """Provide the fixture through the Reflex upload interface."""
+
+        name = "network.png"
+
+        async def read(self) -> bytes:
+            """Return fixture image bytes."""
+            fixture = (
+                Path(__file__).parent / "fixtures" / "image_to_network_example.png"
+            )
+            return fixture.read_bytes()
+
+    monkeypatch.setattr(st, "analyze_network_image", fake_analyze)
+    asyncio.run(
+        drain_async_generator(state.generate_network_from_image([FakeUpload()]))  # type: ignore[list-item]
+    )
+
+    nodes_by_component = {node["component"]: node for node in state.diagram_nodes}
+    assert set(nodes_by_component) == {"buses", "generators"}
+    assert nodes_by_component["buses"]["attrs"]["name"] == "B-1"
+    assert nodes_by_component["generators"]["attrs"]["name"] == "Generator 1"
+    assert state.network_name == "Drawn Network"
+    assert state.network_has_unsaved_changes
+    assert not state.is_image_to_network_dialog_open
+    assert state.image_to_network_preview_src == ""
+    assert nodes_by_component["buses"]["position"]["x"] == pytest.approx(160.0)
+    assert nodes_by_component["generators"]["position"]["x"] == pytest.approx(760.0)
+    assert state.route_version == 0
 
 
 def test_network_table_and_layout_helpers(tmp_path: Path) -> None:
